@@ -1,6 +1,7 @@
-import { CheckCircle2, RotateCcw, Save } from 'lucide-react';
+import { CheckCircle2, Loader2, RotateCcw, Save, Server, AlertCircle } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { DEFAULT_SETTINGS } from '../config/whisperx';
+import { checkGeminiEdgeHealth } from '../services/whisperxApi';
 import type { WhisperXSettings } from '../types/whisperx';
 
 interface SettingsPageProps {
@@ -11,6 +12,14 @@ interface SettingsPageProps {
 export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
   const [draft, setDraft] = useState<WhisperXSettings>(settings);
   const [savedBanner, setSavedBanner] = useState(false);
+  const [checkingHealth, setCheckingHealth] = useState(false);
+  const [healthError, setHealthError] = useState<string | null>(null);
+  const [healthResult, setHealthResult] = useState<{
+    ok: boolean;
+    geminiApiKeyConfigured: boolean;
+    transcriptionModel: string;
+    intelligenceModel: string;
+  } | null>(null);
 
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -24,6 +33,24 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
     onSaveSettings(DEFAULT_SETTINGS);
     setSavedBanner(true);
     setTimeout(() => setSavedBanner(false), 3000);
+  };
+
+  const handleCheckEdgeHealth = async () => {
+    setCheckingHealth(true);
+    setHealthError(null);
+    try {
+      const res = await checkGeminiEdgeHealth();
+      setHealthResult(res);
+    } catch (err) {
+      setHealthResult(null);
+      setHealthError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to reach Supabase Edge Functions. Confirm they are deployed.'
+      );
+    } finally {
+      setCheckingHealth(false);
+    }
   };
 
   return (
@@ -45,7 +72,7 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
               Transcription & Export Defaults
             </h2>
             <p className="mt-0.5 text-xs text-[#A1A1AA]">
-              Choose your preferred language, AI processing models, and download format
+              Choose your preferred language and default download format
             </p>
           </div>
 
@@ -88,35 +115,6 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
                 <option value="docx">Word Document (.docx)</option>
                 <option value="txt">Plain Text (.txt)</option>
               </select>
-            </div>
-
-            <div>
-              <label
-                htmlFor="transcription-model"
-                className="block text-xs font-medium text-white"
-              >
-                Audio Transcription Model
-              </label>
-              <input
-                id="transcription-model"
-                type="text"
-                value={draft.transcriptionModel}
-                onChange={(e) => setDraft({ ...draft, transcriptionModel: e.target.value })}
-                className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#14141D] px-3.5 py-2.5 font-mono text-sm text-white focus:border-[#FF2D55] focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="intelligence-model" className="block text-xs font-medium text-white">
-                Study & Proofreading Model
-              </label>
-              <input
-                id="intelligence-model"
-                type="text"
-                value={draft.intelligenceModel}
-                onChange={(e) => setDraft({ ...draft, intelligenceModel: e.target.value })}
-                className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#14141D] px-3.5 py-2.5 font-mono text-sm text-white focus:border-[#FF2D55] focus:outline-none"
-              />
             </div>
           </div>
 
@@ -190,6 +188,66 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
           </button>
         </div>
       </form>
+
+      <div className="rounded-xl border border-white/8 bg-[#191923] p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h2 className="font-display text-base font-semibold text-white">
+              Server AI Configuration
+            </h2>
+            <p className="mt-0.5 text-xs text-[#A1A1AA]">
+              AI credentials and model identifiers are managed securely via Supabase Edge Function
+              secrets and are never stored in your browser.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleCheckEdgeHealth}
+            disabled={checkingHealth}
+            className="inline-flex items-center gap-2 rounded-lg border border-white/10 bg-[#14141D] px-3.5 py-2 text-xs font-medium text-white hover:border-white/25 disabled:opacity-60 transition-colors cursor-pointer"
+          >
+            {checkingHealth ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Server className="h-3.5 w-3.5 text-[#FF2D55]" aria-hidden="true" />
+            )}
+            <span>{checkingHealth ? 'Checking...' : 'Verify Edge Function'}</span>
+          </button>
+        </div>
+
+        {healthError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-lg border border-[#FF2D55]/30 bg-[#FF2D55]/10 px-4 py-3 text-xs text-[#FFB3C1]"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{healthError}</span>
+          </div>
+        )}
+
+        {healthResult && (
+          <div className="grid gap-3 rounded-lg border border-white/8 bg-[#14141D] p-4 sm:grid-cols-3 text-xs">
+            <div>
+              <p className="text-[#A1A1AA]">Server Secret Status</p>
+              <p
+                className={`mt-1 font-medium ${
+                  healthResult.geminiApiKeyConfigured ? 'text-emerald-300' : 'text-[#FFB3C1]'
+                }`}
+              >
+                {healthResult.geminiApiKeyConfigured ? 'Configured on Server' : 'Missing on Server'}
+              </p>
+            </div>
+            <div>
+              <p className="text-[#A1A1AA]">Transcription Model</p>
+              <p className="mt-1 font-mono text-white">{healthResult.transcriptionModel}</p>
+            </div>
+            <div>
+              <p className="text-[#A1A1AA]">Intelligence Model</p>
+              <p className="mt-1 font-mono text-white">{healthResult.intelligenceModel}</p>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

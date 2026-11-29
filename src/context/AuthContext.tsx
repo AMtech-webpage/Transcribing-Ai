@@ -1,4 +1,4 @@
-import type { Session, User } from '@supabase/supabase-js';
+import type { EmailOtpType, Session, User } from '@supabase/supabase-js';
 import {
   createContext,
   useContext,
@@ -8,15 +8,19 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  getAuthCallbackUrl,
   getSupabaseClient,
   isSupabaseConfigured,
   setRememberSessionPreference,
   supabase,
 } from '../lib/supabase';
 
+export type AuthCallbackStatus = 'idle' | 'verifying' | 'verified' | 'error';
+
 interface AuthActionResult {
   error: string | null;
   requiresEmailConfirmation?: boolean;
+  emailNotConfirmed?: boolean;
 }
 
 interface AuthContextValue {
@@ -25,6 +29,9 @@ interface AuthContextValue {
   loading: boolean;
   isRecoveryMode: boolean;
   isConfigured: boolean;
+  callbackStatus: AuthCallbackStatus;
+  callbackError: string | null;
+  clearCallbackState: () => void;
   clearRecoveryMode: () => void;
   signUp: (params: {
     fullName: string;
@@ -36,6 +43,7 @@ interface AuthContextValue {
     password: string;
     rememberSession: boolean;
   }) => Promise<AuthActionResult>;
+  resendVerificationEmail: (email: string) => Promise<AuthActionResult>;
   requestPasswordReset: (email: string) => Promise<AuthActionResult>;
   updatePassword: (newPassword: string) => Promise<AuthActionResult>;
   signOut: () => Promise<AuthActionResult>;
@@ -46,33 +54,44 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 function formatAuthError(err: unknown): string {
   if (err instanceof Error) {
     const msg = err.message;
-    if (msg.toLowerCase().includes('invalid login credentials')) {
+    const lower = msg.toLowerCase();
+    if (lower.includes('invalid login credentials')) {
       return 'Incorrect email or password. Please verify your credentials and try again.';
     }
-    if (msg.toLowerCase().includes('email not confirmed')) {
-      return 'Your email address has not been confirmed yet. Please check your inbox for the verification link.';
+    if (lower.includes('email not confirmed')) {
+      return 'Your email address has not been confirmed yet. Check your inbox or request a new confirmation email below.';
     }
-    if (msg.toLowerCase().includes('user already registered')) {
+    if (lower.includes('user already registered')) {
       return 'An account with this email address already exists. Try signing in instead.';
+    }
+    if (lower.includes('token has expired') || lower.includes('otp_expired')) {
+      return 'This verification link has expired or was already used. Please request a new link.';
+    }
+    if (lower.includes('rate limit')) {
+      return 'Too many email requests. Please wait a moment before trying again.';
     }
     return msg;
   }
   return 'An unexpected authentication error occurred. Please try again.';
 }
 
+function cleanAuthUrlFromAddressBar(): void {
+  try {
+    if (window.location.pathname === '/auth/callback' || window.location.search || window.location.hash) {
+      window.history.replaceState({}, document.title, '/');
+    }
+  } catch {
+    // Ignore history API errors
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState<boolean>(isSupabaseConfigured);
-  const [isRecoveryMode, setIsRecoveryMode] = useState<boolean>(() => {
-    try {
-      const hash = window.location.hash;
-      const params = new URLSearchParams(window.location.search);
-      return hash.includes('type=recovery') || params.get('mode') === 'reset-password';
-    } catch {
-      return false;
-    }
-  });
+  const [isRecoveryMode, setIsRecoveryMode] = useState<boolean>(false);
+  const [callbackStatus, setCallbackStatus] = useState<AuthCallbackStatus>('idle');
+  const [callbackError, setCallbackError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!supabase) {
@@ -80,21 +99,150 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
 
+    const client = supabase;
     let mounted = true;
 
-    supabase.auth
-      .getSession()
-      .then(({ data, error }) => {
+    const initializeAuth = async () => {
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashString = window.location.hash.startsWith('#')
+        ? window.location.hash.slice(1)
+        : window.location.hash;
+      const hashParams = new URLSearchParams(hashString);
+
+      const urlError =
+        searchParams.get('error_description') ||
+        searchParams.get('error') ||
+        hashParams.get('error_description') ||
+        hashParams.get('error');
+
+      const code = searchParams.get('code');
+      const tokenHash = searchParams.get('token_hash');
+      const otpType = (searchParams.get('type') || hashParams.get('type')) as EmailOtpType | null;
+      const accessToken = hashParams.get('access_token');
+      const refreshToken = hashParams.get('refresh_token');
+      const modeParam = searchParams.get('mode');
+      const isCallbackPath = window.location.pathname === '/auth/callback';
+
+      const hasCallbackPayload = Boolean(
+        urlError || code || (tokenHash && otpType) || (accessToken && refreshToken) || isCallbackPath
+      );
+
+      if (hasCallbackPayload) {
+        if (mounted) {
+          setCallbackStatus('verifying');
+          setCallbackError(null);
+        }
+
+        if (urlError) {
+          if (mounted) {
+            setCallbackStatus('error');
+            setCallbackError(decodeURIComponent(urlError.replace(/\+/g, ' ')));
+            setLoading(false);
+          }
+          cleanAuthUrlFromAddressBar();
+          return;
+        }
+
+        try {
+          if (code) {
+            const { data, error } = await client.auth.exchangeCodeForSession(code);
+            if (error) {
+              throw error;
+            }
+            if (mounted) {
+              setSession(data.session);
+              setUser(data.session?.user ?? null);
+              if (modeParam === 'reset-password' || otpType === 'recovery') {
+                setIsRecoveryMode(true);
+              }
+              setCallbackStatus('verified');
+            }
+            cleanAuthUrlFromAddressBar();
+          } else if (tokenHash && otpType) {
+            const { data, error } = await client.auth.verifyOtp({
+              token_hash: tokenHash,
+              type: otpType,
+            });
+            if (error) {
+              throw error;
+            }
+            if (mounted) {
+              setSession(data.session);
+              setUser(data.session?.user ?? data.user ?? null);
+              if (otpType === 'recovery' || modeParam === 'reset-password') {
+                setIsRecoveryMode(true);
+              }
+              setCallbackStatus('verified');
+            }
+            cleanAuthUrlFromAddressBar();
+          } else if (accessToken && refreshToken) {
+            const { data, error } = await client.auth.setSession({
+              access_token: accessToken,
+              refresh_token: refreshToken,
+            });
+            if (error) {
+              throw error;
+            }
+            if (mounted) {
+              setSession(data.session);
+              setUser(data.session?.user ?? null);
+              if (otpType === 'recovery' || modeParam === 'reset-password') {
+                setIsRecoveryMode(true);
+              }
+              setCallbackStatus('verified');
+            }
+            cleanAuthUrlFromAddressBar();
+          } else {
+            // /auth/callback hit without tokens: check if a session already exists
+            const { data, error } = await client.auth.getSession();
+            if (error) throw error;
+            if (mounted) {
+              setSession(data.session);
+              setUser(data.session?.user ?? null);
+              if (data.session) {
+                if (modeParam === 'reset-password') {
+                  setIsRecoveryMode(true);
+                }
+                setCallbackStatus('verified');
+              } else {
+                setCallbackStatus('error');
+                setCallbackError(
+                  'Email verification link is incomplete or has expired. Please sign in or request a new link.'
+                );
+              }
+            }
+            cleanAuthUrlFromAddressBar();
+          }
+        } catch (err) {
+          if (mounted) {
+            setCallbackStatus('error');
+            setCallbackError(formatAuthError(err));
+          }
+          cleanAuthUrlFromAddressBar();
+        } finally {
+          if (mounted) {
+            setLoading(false);
+          }
+        }
+        return;
+      }
+
+      // Standard boot: restore existing session
+      try {
+        const { data, error } = await client.auth.getSession();
         if (!mounted) return;
         if (!error) {
           setSession(data.session);
           setUser(data.session?.user ?? null);
         }
-        setLoading(false);
-      })
-      .catch(() => {
-        if (mounted) setLoading(false);
-      });
+      } finally {
+        if (mounted) {
+          setLoading(false);
+        }
+      }
+    };
+
+    void initializeAuth();
 
     const {
       data: { subscription },
@@ -107,6 +255,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setIsRecoveryMode(true);
       } else if (event === 'SIGNED_OUT') {
         setIsRecoveryMode(false);
+        setCallbackStatus('idle');
       }
       setLoading(false);
     });
@@ -124,6 +273,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       loading,
       isRecoveryMode,
       isConfigured: isSupabaseConfigured,
+      callbackStatus,
+      callbackError,
+      clearCallbackState: () => {
+        setCallbackStatus('idle');
+        setCallbackError(null);
+      },
       clearRecoveryMode: () => setIsRecoveryMode(false),
       async signUp({ fullName, email, password }) {
         try {
@@ -135,7 +290,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               data: {
                 full_name: fullName.trim(),
               },
-              emailRedirectTo: window.location.origin,
+              emailRedirectTo: getAuthCallbackUrl('signup'),
             },
           });
 
@@ -143,7 +298,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             return { error: formatAuthError(error) };
           }
 
-          // Supabase returns user with identities = [] if email is already registered when email confirmation is enabled
           if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
             return {
               error: 'An account with this email address already exists. Please sign in instead.',
@@ -168,6 +322,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           });
 
           if (error) {
+            const lower = error.message.toLowerCase();
+            return {
+              error: formatAuthError(error),
+              emailNotConfirmed: lower.includes('email not confirmed'),
+            };
+          }
+
+          return { error: null };
+        } catch (err) {
+          return { error: formatAuthError(err) };
+        }
+      },
+      async resendVerificationEmail(email) {
+        try {
+          const client = getSupabaseClient();
+          const { error } = await client.auth.resend({
+            type: 'signup',
+            email: email.trim(),
+            options: {
+              emailRedirectTo: getAuthCallbackUrl('signup'),
+            },
+          });
+
+          if (error) {
             return { error: formatAuthError(error) };
           }
 
@@ -179,9 +357,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       async requestPasswordReset(email) {
         try {
           const client = getSupabaseClient();
-          const redirectUrl = `${window.location.origin}/?mode=reset-password`;
           const { error } = await client.auth.resetPasswordForEmail(email.trim(), {
-            redirectTo: redirectUrl,
+            redirectTo: getAuthCallbackUrl('reset-password'),
           });
 
           if (error) {
@@ -220,13 +397,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setSession(null);
           setUser(null);
           setIsRecoveryMode(false);
+          setCallbackStatus('idle');
+          setCallbackError(null);
           return { error: null };
         } catch (err) {
           return { error: formatAuthError(err) };
         }
       },
     }),
-    [user, session, loading, isRecoveryMode]
+    [user, session, loading, isRecoveryMode, callbackStatus, callbackError]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

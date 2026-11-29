@@ -1,44 +1,81 @@
-import { AlertCircle, CheckCircle2, FileAudio, Upload } from 'lucide-react';
+import { AlertCircle, CheckCircle2, FileAudio, Loader2, Upload } from 'lucide-react';
 import { useState, type ChangeEvent } from 'react';
 import { GEMINI_CONFIG } from '../config/whisperx';
-import type { AppRoute } from '../types/whisperx';
+import { useAuth } from '../context/AuthContext';
+import { saveRecordingAndTranscribe, type TranscriptionProgress } from '../services/whisperxApi';
+import type { AppRoute, WhisperXSettings } from '../types/whisperx';
 
 interface AudioUploadPageProps {
+  settings: WhisperXSettings;
   onNavigate: (route: AppRoute) => void;
+  onOpenTranscript: (transcriptId: string, route?: AppRoute) => void;
 }
 
-interface InspectedFile {
-  name: string;
-  sizeBytes: number;
-  mimeType: string;
-  isSupportedExtension: boolean;
-}
+export function AudioUploadPage({
+  settings,
+  onNavigate,
+  onOpenTranscript,
+}: AudioUploadPageProps) {
+  const { user } = useAuth();
 
-export function AudioUploadPage({ onNavigate }: AudioUploadPageProps) {
-  const [selectedFile, setSelectedFile] = useState<InspectedFile | null>(null);
-  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [title, setTitle] = useState('');
+  const [courseName, setCourseName] = useState('');
+  const [isSupportedExtension, setIsSupportedExtension] = useState(true);
+
+  const [transcribing, setTranscribing] = useState(false);
+  const [progress, setProgress] = useState<TranscriptionProgress | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    setUploadNotice(null);
-    const file = e.target.files?.[0];
-    if (!file) return;
+    setErrorMessage(null);
+    const chosen = e.target.files?.[0];
+    if (!chosen) return;
 
-    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-    const isSupportedExtension = (GEMINI_CONFIG.supportedAudioFormats as readonly string[]).includes(
-      ext
-    );
+    const ext = chosen.name.split('.').pop()?.toLowerCase() ?? '';
+    const supported = (GEMINI_CONFIG.supportedAudioFormats as readonly string[]).includes(ext);
 
-    setSelectedFile({
-      name: file.name,
-      sizeBytes: file.size,
-      mimeType: file.type || `audio/${ext || 'unknown'}`,
-      isSupportedExtension,
-    });
+    setFile(chosen);
+    setIsSupportedExtension(supported);
+    if (!title.trim()) {
+      setTitle(chosen.name.replace(/\.[^.]+$/, ''));
+    }
   };
 
-  const formatBytes = (bytes: number) => {
-    const mb = bytes / (1024 * 1024);
-    return `${mb.toFixed(2)} MB`;
+  const formatBytes = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+
+  const handleTranscribe = async () => {
+    if (!file || !user) return;
+    setErrorMessage(null);
+    setTranscribing(true);
+    setProgress({
+      completedSegments: 0,
+      totalSegments: 1,
+      currentStepLabel: 'Inspecting audio file...',
+    });
+
+    try {
+      const { transcript } = await saveRecordingAndTranscribe({
+        userId: user.id,
+        title: title.trim() || file.name,
+        courseName,
+        audioBlob: file,
+        durationSeconds: 0,
+        sourceType: 'upload',
+        language: settings.defaultLanguage,
+        fileName: file.name,
+        autoCorrect: settings.autoCorrectAfterTranscription,
+        onProgress: setProgress,
+      });
+
+      onOpenTranscript(transcript.id, 'editor');
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Failed to transcribe uploaded audio file.'
+      );
+    } finally {
+      setTranscribing(false);
+    }
   };
 
   return (
@@ -57,14 +94,46 @@ export function AudioUploadPage({ onNavigate }: AudioUploadPageProps) {
 
         <button
           type="button"
+          disabled={transcribing}
           onClick={() => onNavigate('record')}
-          className="rounded-lg border border-white/12 bg-[#14141D] px-4 py-2 text-xs font-medium text-white hover:border-white/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="rounded-lg border border-white/12 bg-[#14141D] px-4 py-2 text-xs font-medium text-white hover:border-white/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
         >
           Go to Recording Studio
         </button>
       </div>
 
-      <div className="rounded-xl border border-white/10 bg-[#191923] p-6 sm:p-8">
+      <div className="rounded-xl border border-white/10 bg-[#191923] p-6 sm:p-8 space-y-6">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor="upload-title" className="block text-xs font-medium text-white">
+              Lecture Title
+            </label>
+            <input
+              id="upload-title"
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              disabled={transcribing}
+              placeholder="e.g., Microeconomics Week 3"
+              className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#14141D] px-3.5 py-2.5 text-sm text-white placeholder-[#A1A1AA]/50 focus:border-[#FF2D55] focus:outline-none disabled:opacity-60"
+            />
+          </div>
+          <div>
+            <label htmlFor="upload-course" className="block text-xs font-medium text-white">
+              Course or Subject
+            </label>
+            <input
+              id="upload-course"
+              type="text"
+              value={courseName}
+              onChange={(e) => setCourseName(e.target.value)}
+              disabled={transcribing}
+              placeholder="e.g., ECON 101"
+              className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#14141D] px-3.5 py-2.5 text-sm text-white placeholder-[#A1A1AA]/50 focus:border-[#FF2D55] focus:outline-none disabled:opacity-60"
+            />
+          </div>
+        </div>
+
         <label
           htmlFor="audio-file-input"
           className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-white/15 bg-[#14141D] px-6 py-12 text-center transition-colors hover:border-[#FF2D55]/60"
@@ -82,40 +151,39 @@ export function AudioUploadPage({ onNavigate }: AudioUploadPageProps) {
             id="audio-file-input"
             type="file"
             accept="audio/*,video/mp4,video/webm"
+            disabled={transcribing}
             onChange={handleFileChange}
             className="sr-only"
           />
         </label>
 
-        {selectedFile && (
-          <div className="mt-6 rounded-xl border border-white/8 bg-[#14141D] p-5">
+        {file && (
+          <div className="rounded-xl border border-white/8 bg-[#14141D] p-5">
             <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
               <div className="flex items-start gap-3 min-w-0">
                 <FileAudio className="mt-0.5 h-5 w-5 shrink-0 text-[#FF2D55]" aria-hidden="true" />
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold text-white">{selectedFile.name}</p>
+                  <p className="truncate text-sm font-semibold text-white">{file.name}</p>
                   <p className="mt-1 font-mono text-xs tabular-nums text-[#A1A1AA]">
-                    {formatBytes(selectedFile.sizeBytes)} · {selectedFile.mimeType}
+                    {formatBytes(file.size)} · {file.type || 'audio'}
                   </p>
                 </div>
               </div>
 
               <button
                 type="button"
-                onClick={() =>
-                  setUploadNotice(
-                    'Cloud storage upload and AI audio transcription will be connected in the upcoming transcription pipeline update.'
-                  )
-                }
-                className="rounded-lg bg-[#FF2D55] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E02448] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                disabled={transcribing}
+                onClick={() => void handleTranscribe()}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#FF2D55] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E02448] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
               >
-                Transcribe Audio
+                {transcribing && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                <span>{transcribing ? 'Transcribing...' : 'Transcribe Audio'}</span>
               </button>
             </div>
 
             <div className="mt-4 border-t border-white/8 pt-4 text-xs">
               <div className="flex items-center gap-2">
-                {selectedFile.isSupportedExtension ? (
+                {isSupportedExtension ? (
                   <>
                     <CheckCircle2 className="h-4 w-4 text-emerald-400" aria-hidden="true" />
                     <span className="text-white/90">Supported audio format ready</span>
@@ -124,7 +192,7 @@ export function AudioUploadPage({ onNavigate }: AudioUploadPageProps) {
                   <>
                     <AlertCircle className="h-4 w-4 text-amber-400" aria-hidden="true" />
                     <span className="text-amber-200">
-                      Uncommon audio format — please verify compatibility before uploading
+                      Uncommon format — automatic WAV segmentation will be attempted if needed
                     </span>
                   </>
                 )}
@@ -133,13 +201,35 @@ export function AudioUploadPage({ onNavigate }: AudioUploadPageProps) {
           </div>
         )}
 
-        {uploadNotice && (
+        {transcribing && progress && (
+          <div className="rounded-lg border border-white/10 bg-[#14141D] p-4 text-xs">
+            <div className="flex items-center justify-between text-white">
+              <span>{progress.currentStepLabel}</span>
+              <span className="font-mono tabular-nums text-[#A1A1AA]">
+                {progress.completedSegments}/{progress.totalSegments}
+              </span>
+            </div>
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#09090F]">
+              <div
+                style={{
+                  width: `${Math.max(
+                    10,
+                    Math.round((progress.completedSegments / Math.max(1, progress.totalSegments)) * 100)
+                  )}%`,
+                }}
+                className="h-full bg-[#FF2D55] transition-[width] duration-200"
+              />
+            </div>
+          </div>
+        )}
+
+        {errorMessage && (
           <div
-            role="status"
-            className="mt-4 flex items-start gap-2.5 rounded-lg border border-white/10 bg-[#14141D] p-3.5 text-xs leading-relaxed text-[#A1A1AA]"
+            role="alert"
+            className="flex items-start gap-2.5 rounded-lg border border-red-500/30 bg-red-500/10 p-3.5 text-xs leading-relaxed text-red-200"
           >
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF2D55]" aria-hidden="true" />
-            <span>{uploadNotice}</span>
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+            <span>{errorMessage}</span>
           </div>
         )}
       </div>

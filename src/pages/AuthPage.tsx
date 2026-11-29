@@ -1,5 +1,5 @@
-import { AlertCircle, ArrowLeft, CheckCircle2, Loader2, Lock, Mail, User } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { AlertCircle, ArrowLeft, CheckCircle2, Loader2, Lock, Mail, RefreshCw, User } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '../context/AuthContext';
 import type { AppRoute } from '../types/whisperx';
 
@@ -12,8 +12,17 @@ interface AuthPageProps {
 }
 
 export function AuthPage({ mode, redirectReason, onNavigate }: AuthPageProps) {
-  const { signIn, signUp, requestPasswordReset, updatePassword, isConfigured, clearRecoveryMode } =
-    useAuth();
+  const {
+    signIn,
+    signUp,
+    resendVerificationEmail,
+    requestPasswordReset,
+    updatePassword,
+    isConfigured,
+    callbackError,
+    clearCallbackState,
+    clearRecoveryMode,
+  } = useAuth();
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -22,12 +31,23 @@ export function AuthPage({ mode, redirectReason, onNavigate }: AuthPageProps) {
   const [rememberSession, setRememberSession] = useState(true);
 
   const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [canResendConfirmation, setCanResendConfirmation] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (callbackError) {
+      setErrorMessage(callbackError);
+      setSuccessMessage(null);
+    }
+  }, [callbackError]);
 
   const switchMode = (nextRoute: AuthViewMode) => {
     setErrorMessage(null);
     setSuccessMessage(null);
+    setCanResendConfirmation(false);
+    clearCallbackState();
     if (mode === 'reset-password' && nextRoute !== 'reset-password') {
       clearRecoveryMode();
     }
@@ -36,14 +56,36 @@ export function AuthPage({ mode, redirectReason, onNavigate }: AuthPageProps) {
 
   const validateEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
 
+  const handleResendVerification = async () => {
+    if (!validateEmail(email)) {
+      setErrorMessage('Enter your email address above so we can resend your confirmation link.');
+      return;
+    }
+
+    setResending(true);
+    setErrorMessage(null);
+    const result = await resendVerificationEmail(email);
+    setResending(false);
+
+    if (result.error) {
+      setErrorMessage(result.error);
+      return;
+    }
+
+    setSuccessMessage(
+      `A new confirmation link has been sent to ${email.trim()}. Check your inbox and spam folder.`
+    );
+  };
+
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setErrorMessage(null);
     setSuccessMessage(null);
+    clearCallbackState();
 
     if (!isConfigured) {
       setErrorMessage(
-        'Authentication service is not configured yet. Please set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your environment configuration.'
+        'Authentication service is not configured yet. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY in your environment.'
       );
       return;
     }
@@ -76,8 +118,9 @@ export function AuthPage({ mode, redirectReason, onNavigate }: AuthPageProps) {
       }
 
       if (result.requiresEmailConfirmation) {
+        setCanResendConfirmation(true);
         setSuccessMessage(
-          'Account created. Please check your email inbox to confirm your address before signing in.'
+          `Confirmation email sent to ${email.trim()}. Click the link in your inbox to verify your account and open your dashboard.`
         );
         return;
       }
@@ -102,9 +145,11 @@ export function AuthPage({ mode, redirectReason, onNavigate }: AuthPageProps) {
 
       if (result.error) {
         setErrorMessage(result.error);
+        setCanResendConfirmation(Boolean(result.emailNotConfirmed));
         return;
       }
 
+      setCanResendConfirmation(false);
       onNavigate('dashboard');
       return;
     }
@@ -382,6 +427,21 @@ export function AuthPage({ mode, redirectReason, onNavigate }: AuthPageProps) {
                 />
                 <span>{successMessage}</span>
               </div>
+            )}
+
+            {canResendConfirmation && (mode === 'signup' || mode === 'login') && (
+              <button
+                type="button"
+                disabled={resending}
+                onClick={handleResendVerification}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/12 bg-[#14141D] px-4 py-2 text-xs font-medium text-white hover:border-white/25 transition-colors disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${resending ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{resending ? 'Resending Confirmation...' : 'Resend Confirmation Email'}</span>
+              </button>
             )}
 
             <button

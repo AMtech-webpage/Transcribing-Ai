@@ -24,11 +24,11 @@ export const DEFAULT_SETTINGS: WhisperXSettings = {
 
 export function getEnvironmentReadiness() {
   const supabaseUrl = Boolean(import.meta.env.VITE_SUPABASE_URL);
-  const supabaseAnonKey = Boolean(import.meta.env.VITE_SUPABASE_ANON_KEY);
+  const supabasePublishableKey = Boolean(import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY);
 
   return {
-    supabaseConfigured: supabaseUrl && supabaseAnonKey,
+    supabaseConfigured: supabaseUrl && supabasePublishableKey,
     supabaseUrlPresent: supabaseUrl,
-    supabaseAnonKeyPresent: supabaseAnonKey,
+    supabasePublishableKeyPresent: supabasePublishableKey,
   };
 }

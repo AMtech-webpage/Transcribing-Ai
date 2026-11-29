@@ -28,16 +28,29 @@ const PROTECTED_ROUTES = new Set<AppRoute>([
 ]);
 
 function WhisperXRouter() {
-  const { user, loading, isRecoveryMode } = useAuth();
+  const { user, loading, isRecoveryMode, callbackStatus, clearCallbackState } = useAuth();
   const [route, setRoute] = useState<AppRoute>('landing');
+  const [selectedTranscriptId, setSelectedTranscriptId] = useState<string | null>(null);
   const [authRedirectReason, setAuthRedirectReason] = useState<string | null>(null);
   const [settings, setSettings] = useState<WhisperXSettings>(DEFAULT_SETTINGS);
 
   useEffect(() => {
     if (isRecoveryMode) {
       setRoute('reset-password');
+      return;
     }
-  }, [isRecoveryMode]);
+
+    if (callbackStatus === 'verified' && user) {
+      setAuthRedirectReason(null);
+      setRoute('dashboard');
+      clearCallbackState();
+      return;
+    }
+
+    if (callbackStatus === 'error') {
+      setRoute('login');
+    }
+  }, [isRecoveryMode, callbackStatus, user, clearCallbackState]);
 
   const navigate = (nextRoute: AppRoute) => {
     if (PROTECTED_ROUTES.has(nextRoute) && !user) {
@@ -52,16 +65,24 @@ function WhisperXRouter() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  if (loading) {
+  const openTranscript = (transcriptId: string, targetRoute: AppRoute = 'editor') => {
+    setSelectedTranscriptId(transcriptId);
+    navigate(targetRoute);
+  };
+
+  if (loading || callbackStatus === 'verifying') {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#09090F] text-white">
         <Loader2 className="h-6 w-6 animate-spin text-[#FF2D55]" aria-hidden="true" />
-        <p className="mt-3 text-xs text-[#A1A1AA]">Restoring session...</p>
+        <p className="mt-3 text-xs text-[#A1A1AA]">
+          {callbackStatus === 'verifying'
+            ? 'Verifying your email and restoring session...'
+            : 'Restoring session...'}
+        </p>
       </div>
     );
   }
 
-  // Enforce protected routes: unauthenticated users never see private workspace pages
   const effectiveRoute: AppRoute =
     PROTECTED_ROUTES.has(route) && !user ? 'login' : route;
 
@@ -75,11 +96,10 @@ function WhisperXRouter() {
     effectiveRoute === 'forgot-password' ||
     effectiveRoute === 'reset-password'
   ) {
-    // Redirect already-signed-in users away from login/signup unless resetting password
     if (user && effectiveRoute !== 'reset-password') {
       return (
         <WorkspaceShell currentRoute="dashboard" onNavigate={navigate}>
-          <DashboardPage onNavigate={navigate} />
+          <DashboardPage onNavigate={navigate} onOpenTranscript={openTranscript} />
         </WorkspaceShell>
       );
     }
@@ -100,23 +120,53 @@ function WhisperXRouter() {
   const renderWorkspacePage = () => {
     switch (effectiveRoute) {
       case 'dashboard':
-        return <DashboardPage onNavigate={navigate} />;
+        return <DashboardPage onNavigate={navigate} onOpenTranscript={openTranscript} />;
       case 'record':
-        return <RecordingWorkspacePage onNavigate={navigate} />;
+        return (
+          <RecordingWorkspacePage
+            settings={settings}
+            onNavigate={navigate}
+            onOpenTranscript={openTranscript}
+          />
+        );
       case 'upload':
-        return <AudioUploadPage onNavigate={navigate} />;
+        return (
+          <AudioUploadPage
+            settings={settings}
+            onNavigate={navigate}
+            onOpenTranscript={openTranscript}
+          />
+        );
       case 'editor':
-        return <TranscriptEditorPage onNavigate={navigate} />;
+        return (
+          <TranscriptEditorPage
+            selectedTranscriptId={selectedTranscriptId}
+            onSelectTranscript={setSelectedTranscriptId}
+            onNavigate={navigate}
+            onOpenStudyAssistant={(id) => openTranscript(id, 'assistant')}
+          />
+        );
       case 'library':
-        return <TranscriptLibraryPage onNavigate={navigate} />;
+        return (
+          <TranscriptLibraryPage
+            onNavigate={navigate}
+            onOpenTranscript={openTranscript}
+          />
+        );
       case 'assistant':
-        return <StudyAssistantPage onNavigate={navigate} />;
+        return (
+          <StudyAssistantPage
+            selectedTranscriptId={selectedTranscriptId}
+            onSelectTranscript={setSelectedTranscriptId}
+            onNavigate={navigate}
+          />
+        );
       case 'settings':
         return <SettingsPage settings={settings} onSaveSettings={setSettings} />;
       case 'profile':
         return <ProfilePage onNavigate={navigate} />;
       default:
-        return <DashboardPage onNavigate={navigate} />;
+        return <DashboardPage onNavigate={navigate} onOpenTranscript={openTranscript} />;
     }
   };
 
