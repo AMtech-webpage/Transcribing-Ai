@@ -1,5 +1,13 @@
-import { CheckCircle2, Loader2, RotateCcw, Save, Server, AlertCircle } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  Loader2,
+  RotateCcw,
+  Save,
+  Server,
+} from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { DEFAULT_SETTINGS } from '../config/whisperx';
 import { checkGeminiEdgeHealth } from '../services/whisperxApi';
 import type { WhisperXSettings } from '../types/whisperx';
@@ -11,6 +19,7 @@ interface SettingsPageProps {
 
 export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
   const [draft, setDraft] = useState<WhisperXSettings>(settings);
+  const [showLiveCostWarning, setShowLiveCostWarning] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
   const [checkingHealth, setCheckingHealth] = useState(false);
   const [healthError, setHealthError] = useState<string | null>(null);
@@ -21,6 +30,17 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
     transcriptionModel: string;
     intelligenceModel: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (!showLiveCostWarning) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowLiveCostWarning(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showLiveCostWarning]);
 
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -171,9 +191,13 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
               <input
                 type="checkbox"
                 checked={draft.enableLiveTranscription}
-                onChange={(e) =>
-                  setDraft({ ...draft, enableLiveTranscription: e.target.checked })
-                }
+                onChange={(e) => {
+                  if (e.target.checked) {
+                    setShowLiveCostWarning(true);
+                  } else {
+                    setDraft({ ...draft, enableLiveTranscription: false });
+                  }
+                }}
                 className="h-4 w-4 accent-[#FF2D55]"
               />
             </label>
@@ -283,6 +307,70 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
           </div>
         )}
       </div>
+
+      {showLiveCostWarning && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={() => setShowLiveCostWarning(false)}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="live-cost-warning-title"
+            aria-describedby="live-cost-warning-desc"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-xl border border-amber-500/35 bg-[#191923] p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-amber-500/30 bg-amber-500/10">
+                <AlertTriangle className="h-5 w-5 text-amber-400" aria-hidden="true" />
+              </div>
+              <div>
+                <h3
+                  id="live-cost-warning-title"
+                  className="font-display text-base font-semibold text-white"
+                >
+                  Live Audio Streaming Cost Warning
+                </h3>
+                <p
+                  id="live-cost-warning-desc"
+                  className="mt-1.5 text-xs leading-relaxed text-[#A1A1AA]"
+                >
+                  Enabling live transcription continuously streams detected speech phrases to the
+                  transcription API while you record. This consumes significantly more API credits,
+                  rate quota, and network bandwidth than transcribing the complete lecture once after
+                  stopping.
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-white/8 bg-[#14141D] p-3 text-[11px] leading-relaxed text-[#A1A1AA]">
+              For long lectures or conserving free-tier API usage, keep this disabled and transcribe
+              after stopping the recording.
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowLiveCostWarning(false)}
+                className="rounded-lg border border-white/12 bg-[#14141D] px-4 py-2 text-xs font-medium text-white hover:border-white/25 transition-colors cursor-pointer"
+              >
+                Keep Disabled
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraft({ ...draft, enableLiveTranscription: true });
+                  setShowLiveCostWarning(false);
+                }}
+                className="rounded-lg bg-[#FF2D55] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E02448] transition-colors cursor-pointer"
+              >
+                Enable Live Transcription
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
