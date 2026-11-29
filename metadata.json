@@ -1,0 +1,6 @@
+{
+  "name": "WHISPERX",
+  "description": "Every Word Matters. AI-powered lecture transcription and intelligent study assistant.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
