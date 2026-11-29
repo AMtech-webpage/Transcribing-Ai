@@ -1,4 +1,4 @@
-import { prepareAudioSegmentsForGemini } from '../lib/audioChunker';
+import { blobToBase64, prepareAudioSegmentsForGemini } from '../lib/audioChunker';
 import { getSupabaseClient } from '../lib/supabase';
 import type {
   AISummary,
@@ -223,6 +223,7 @@ export async function saveRecordingAndTranscribe(params: {
         transcriptId: string | null;
         segmentIndex: number;
         text: string;
+        noSpeechDetected?: boolean;
         modelUsed: string;
       }
 
@@ -245,11 +246,18 @@ export async function saveRecordingAndTranscribe(params: {
         transcriptId = res.transcriptId;
       }
       modelUsed = res.modelUsed;
-      segmentTexts.push(res.text);
+      if (res.text && !res.noSpeechDetected) {
+        segmentTexts.push(res.text.trim());
+      }
     }
 
     const combinedRawText = segmentTexts.join('\n\n').trim();
-    const wordCount = combinedRawText ? combinedRawText.split(/\s+/).length : 0;
+    if (!combinedRawText) {
+      throw new Error(
+        'No audible speech was detected in this audio. Check your microphone input level or audio file volume and try again.'
+      );
+    }
+    const wordCount = combinedRawText.split(/\s+/).length;
 
     let finalTranscript: Transcript | null = null;
     if (transcriptId) {
@@ -333,6 +341,208 @@ export async function saveRecordingAndTranscribe(params: {
       .eq('id', recording.id);
     throw err;
   }
+}
+
+export async function createLiveRecordingRecord(params: {
+  userId: string;
+  title: string;
+  courseName?: string;
+  mimeType: string;
+}): Promise<Recording> {
+  const client = getSupabaseClient();
+  const cleanTitle = params.title.trim() || `Live Lecture ${new Date().toLocaleDateString()}`;
+  const { data, error } = await client
+    .from('recordings')
+    .insert({
+      user_id: params.userId,
+      title: cleanTitle,
+      course_name: params.courseName?.trim() || null,
+      duration_seconds: 0,
+      file_size_bytes: 0,
+      mime_type: (params.mimeType || 'audio/webm').split(';')[0],
+      source_type: 'microphone',
+      status: 'recording',
+      segment_count: 0,
+    })
+    .select('*')
+    .single();
+
+  if (error || !data) {
+    throw new Error(error?.message ?? 'Failed to initialize live recording session.');
+  }
+
+  return data as Recording;
+}
+
+export async function transcribeLiveWavChunk(params: {
+  recordingId: string;
+  transcriptId: string | null;
+  title: string;
+  language: string;
+  segmentIndex: number;
+  startSeconds: number;
+  endSeconds: number;
+  wavBlob: Blob;
+}): Promise<{
+  transcriptId: string | null;
+  text: string;
+  noSpeechDetected: boolean;
+  modelUsed: string;
+}> {
+  const audioBase64 = await blobToBase64(params.wavBlob);
+  return invokeEdgeFunction<{
+    transcriptId: string | null;
+    segmentIndex: number;
+    text: string;
+    noSpeechDetected?: boolean;
+    modelUsed: string;
+  }>('transcribe-audio', {
+    recordingId: params.recordingId,
+    transcriptId: params.transcriptId,
+    title: params.title.trim() || 'Live Lecture',
+    language: params.language,
+    segmentIndex: params.segmentIndex,
+    startSeconds: params.startSeconds,
+    endSeconds: params.endSeconds,
+    mimeType: 'audio/wav',
+    audioBase64,
+  }).then((res) => ({
+    transcriptId: res.transcriptId,
+    text: res.text?.trim() ?? '',
+    noSpeechDetected: Boolean(res.noSpeechDetected || !res.text?.trim()),
+    modelUsed: res.modelUsed,
+  }));
+}
+
+export async function finalizeLiveRecording(params: {
+  userId: string;
+  recordingId: string;
+  transcriptId: string | null;
+  title: string;
+  courseName?: string;
+  audioBlob: Blob;
+  durationSeconds: number;
+  language: string;
+  fileName: string;
+  combinedRawText: string;
+  segmentCount: number;
+  modelUsed: string;
+  autoCorrect: boolean;
+  onProgress?: (progress: TranscriptionProgress) => void;
+}): Promise<{ recording: Recording; transcript: Transcript }> {
+  const client = getSupabaseClient();
+  const cleanTitle = params.title.trim() || `Lecture Recording ${new Date().toLocaleDateString()}`;
+  const cleanText = params.combinedRawText.trim();
+
+  if (!cleanText) {
+    throw new Error('No live transcript text was captured yet.');
+  }
+
+  params.onProgress?.({
+    completedSegments: params.segmentCount,
+    totalSegments: params.segmentCount + 1,
+    currentStepLabel: 'Uploading recording securely to storage...',
+  });
+
+  let storagePath: string | null = null;
+  const targetPath = `${params.userId}/${params.recordingId}/${params.fileName}`;
+  const { error: uploadError } = await client.storage
+    .from('lecture-audio')
+    .upload(targetPath, params.audioBlob, {
+      contentType: (params.audioBlob.type || 'audio/webm').split(';')[0],
+      upsert: true,
+    });
+  if (!uploadError) {
+    storagePath = targetPath;
+  }
+
+  const wordCount = cleanText.split(/\s+/).length;
+  let finalTranscript: Transcript | null = null;
+
+  if (params.transcriptId) {
+    const { data, error } = await client
+      .from('transcripts')
+      .update({
+        title: cleanTitle,
+        raw_text: cleanText,
+        word_count: wordCount,
+        transcription_model: params.modelUsed,
+      })
+      .eq('id', params.transcriptId)
+      .select('*')
+      .single();
+
+    if (error || !data) throw new Error(error?.message ?? 'Failed to finalize transcript.');
+    finalTranscript = data as Transcript;
+  } else {
+    const { data, error } = await client
+      .from('transcripts')
+      .insert({
+        recording_id: params.recordingId,
+        user_id: params.userId,
+        title: cleanTitle,
+        language: params.language === 'auto' ? 'en' : params.language,
+        transcription_model: params.modelUsed,
+        raw_text: cleanText,
+        word_count: wordCount,
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) throw new Error(error?.message ?? 'Failed to save transcript.');
+    finalTranscript = data as Transcript;
+  }
+
+  if (params.autoCorrect && cleanText) {
+    params.onProgress?.({
+      completedSegments: params.segmentCount,
+      totalSegments: params.segmentCount + 1,
+      currentStepLabel: 'Applying intelligent grammar & terminology correction...',
+    });
+
+    try {
+      const correction = await correctTranscriptWithGemini({
+        transcriptId: finalTranscript.id,
+        transcriptText: cleanText,
+      });
+      finalTranscript = {
+        ...finalTranscript,
+        corrected_text: correction.correctedText,
+        intelligence_model: correction.modelUsed,
+        is_corrected: true,
+      };
+    } catch {
+      // Preserve live raw transcript if optional auto-correction fails
+    }
+  }
+
+  const { data: recData, error: recErr } = await client
+    .from('recordings')
+    .update({
+      title: cleanTitle,
+      course_name: params.courseName?.trim() || null,
+      duration_seconds: Math.max(1, Math.round(params.durationSeconds)),
+      file_size_bytes: params.audioBlob.size,
+      storage_path: storagePath,
+      segment_count: params.segmentCount,
+      status: 'completed',
+      error_message: null,
+    })
+    .eq('id', params.recordingId)
+    .select('*')
+    .single();
+
+  if (recErr || !recData) {
+    throw new Error(recErr?.message ?? 'Failed to update recording metadata.');
+  }
+
+  params.onProgress?.({
+    completedSegments: params.segmentCount + 1,
+    totalSegments: params.segmentCount + 1,
+    currentStepLabel: 'Saved and complete.',
+  });
+
+  return { recording: recData as Recording, transcript: finalTranscript };
 }
 
 export async function correctTranscriptWithGemini(params: {

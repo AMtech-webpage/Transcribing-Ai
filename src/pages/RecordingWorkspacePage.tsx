@@ -1,9 +1,12 @@
 import {
   AlertCircle,
+  Check,
+  Copy,
   Loader2,
   Mic,
   Pause,
   Play,
+  Radio,
   RotateCcw,
   Save,
   Sparkles,
@@ -13,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { downsampleBufferTo16kHz, encodeWavFromFloat32 } from '../lib/audioChunker';
 import {
   appendRecordingChunk,
   assembleSessionAudioBlob,
@@ -21,7 +25,13 @@ import {
   saveRecordingSessionMeta,
   type StoredRecordingSession,
 } from '../lib/indexedDbAudio';
-import { saveRecordingAndTranscribe, type TranscriptionProgress } from '../services/whisperxApi';
+import {
+  createLiveRecordingRecord,
+  finalizeLiveRecording,
+  saveRecordingAndTranscribe,
+  transcribeLiveWavChunk,
+  type TranscriptionProgress,
+} from '../services/whisperxApi';
 import type { AppRoute, RecordingStatus, WhisperXSettings } from '../types/whisperx';
 
 interface RecordingWorkspacePageProps {
@@ -34,6 +44,19 @@ interface AudioDeviceItem {
   deviceId: string;
   label: string;
 }
+
+interface LiveTranscriptEntry {
+  id: string;
+  timestampLabel: string;
+  text: string;
+}
+
+const TARGET_SAMPLE_RATE = 16000;
+const VAD_RMS_THRESHOLD = 0.008;
+const VAD_SILENCE_FLUSH_MS = 650;
+const VAD_MAX_UTTERANCE_MS = 3800;
+const VAD_MIN_UTTERANCE_MS = 320;
+const VAD_PRE_ROLL_SAMPLES = Math.round(TARGET_SAMPLE_RATE * 0.35);
 
 function formatClock(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -58,6 +81,20 @@ function selectSupportedMimeType(): string {
   return 'audio/webm';
 }
 
+function concatFloat32Arrays(chunks: Float32Array[]): Float32Array {
+  let totalLength = 0;
+  for (const c of chunks) {
+    totalLength += c.length;
+  }
+  const merged = new Float32Array(totalLength);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.length;
+  }
+  return merged;
+}
+
 export function RecordingWorkspacePage({
   settings,
   onNavigate,
@@ -75,6 +112,13 @@ export function RecordingWorkspacePage({
   const [waveformBars, setWaveformBars] = useState<number[]>(() => Array(44).fill(12));
   const [inputLevel, setInputLevel] = useState(0);
 
+  // Live transcription state
+  const [liveTranscribeEnabled, setLiveTranscribeEnabled] = useState(true);
+  const [liveEntries, setLiveEntries] = useState<LiveTranscriptEntry[]>([]);
+  const [livePhase, setLivePhase] = useState<'idle' | 'listening' | 'voice' | 'transcribing'>('idle');
+  const [liveWarning, setLiveWarning] = useState<string | null>(null);
+  const [copiedLive, setCopiedLive] = useState(false);
+
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
   const [recordedDuration, setRecordedDuration] = useState(0);
   const [recoverableSessions, setRecoverableSessions] = useState<StoredRecordingSession[]>([]);
@@ -88,17 +132,75 @@ export function RecordingWorkspacePage({
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const silentGainRef = useRef<GainNode | null>(null);
   const rafRef = useRef<number | null>(null);
   const clockIntervalRef = useRef<number | null>(null);
+  const liveScrollRef = useRef<HTMLDivElement | null>(null);
 
-  // Timestamp-accurate duration tracking (never relies on setInterval increment alone)
+  // Timestamp-accurate duration tracking
   const activeStartTimestampRef = useRef<number | null>(null);
   const accumulatedMsRef = useRef<number>(0);
 
+  // Local IndexedDB chunk refs
   const sessionIdRef = useRef<string | null>(null);
   const chunkIndexRef = useRef<number>(0);
   const totalBytesRef = useRef<number>(0);
   const mimeTypeRef = useRef<string>('audio/webm');
+
+  // Mutable refs for audio callback safety (prevents stale closures)
+  const statusRef = useRef<RecordingStatus>('idle');
+  const liveEnabledRef = useRef<boolean>(true);
+  const userIdRef = useRef<string | null>(user?.id ?? null);
+  const lectureTitleRef = useRef<string>('');
+  const courseNameRef = useRef<string>('');
+  const languageRef = useRef<string>(settings.defaultLanguage);
+
+  // Live VAD & sequential transcription queue refs
+  const preRollRef = useRef<Float32Array>(new Float32Array(0));
+  const speechChunksRef = useRef<Float32Array[]>([]);
+  const speechSamplesCountRef = useRef<number>(0);
+  const isSpeakingRef = useRef<boolean>(false);
+  const silenceMsRef = useRef<number>(0);
+  const speechStartSecRef = useRef<number>(0);
+
+  const liveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const liveInFlightRef = useRef<number>(0);
+  const liveRecordingIdRef = useRef<string | null>(null);
+  const liveTranscriptIdRef = useRef<string | null>(null);
+  const liveSegmentIndexRef = useRef<number>(0);
+  const liveSegmentsTextRef = useRef<string[]>([]);
+  const liveModelUsedRef = useRef<string>('gemini-3.5-transcribe');
+
+  useEffect(() => {
+    statusRef.current = status;
+  }, [status]);
+
+  useEffect(() => {
+    liveEnabledRef.current = liveTranscribeEnabled;
+  }, [liveTranscribeEnabled]);
+
+  useEffect(() => {
+    userIdRef.current = user?.id ?? null;
+  }, [user]);
+
+  useEffect(() => {
+    lectureTitleRef.current = lectureTitle;
+  }, [lectureTitle]);
+
+  useEffect(() => {
+    courseNameRef.current = courseName;
+  }, [courseName]);
+
+  useEffect(() => {
+    languageRef.current = settings.defaultLanguage;
+  }, [settings.defaultLanguage]);
+
+  useEffect(() => {
+    if (liveScrollRef.current) {
+      liveScrollRef.current.scrollTop = liveScrollRef.current.scrollHeight;
+    }
+  }, [liveEntries]);
 
   const refreshDevices = useCallback(async () => {
     try {
@@ -130,7 +232,6 @@ export function RecordingWorkspacePage({
     void loadRecoverableSessions();
   }, [refreshDevices, loadRecoverableSessions]);
 
-  // Warn user before leaving tab while recording is active
   useEffect(() => {
     const isActive = status === 'recording' || status === 'paused';
     if (!isActive || !settings.warnOnTabCloseWhileRecording) return;
@@ -151,6 +252,23 @@ export function RecordingWorkspacePage({
     if (clockIntervalRef.current !== null) {
       window.clearInterval(clockIntervalRef.current);
       clockIntervalRef.current = null;
+    }
+    if (processorRef.current) {
+      processorRef.current.onaudioprocess = null;
+      try {
+        processorRef.current.disconnect();
+      } catch {
+        // Ignore disconnect error
+      }
+      processorRef.current = null;
+    }
+    if (silentGainRef.current) {
+      try {
+        silentGainRef.current.disconnect();
+      } catch {
+        // Ignore disconnect error
+      }
+      silentGainRef.current = null;
     }
     if (audioContextRef.current) {
       void audioContextRef.current.close().catch(() => {});
@@ -178,11 +296,104 @@ export function RecordingWorkspacePage({
     return accumulatedMsRef.current;
   };
 
+  const enqueueLiveSpeechSlice = useCallback(
+    (samples: Float32Array, startSec: number, endSec: number) => {
+      const uid = userIdRef.current;
+      if (!uid || !liveEnabledRef.current) return;
+
+      const minSamples = Math.round((VAD_MIN_UTTERANCE_MS / 1000) * TARGET_SAMPLE_RATE);
+      if (samples.length < minSamples) return;
+
+      const wavBlob = encodeWavFromFloat32(samples, TARGET_SAMPLE_RATE);
+
+      liveInFlightRef.current += 1;
+      setLivePhase('transcribing');
+
+      liveQueueRef.current = liveQueueRef.current
+        .then(async () => {
+          try {
+            if (!liveRecordingIdRef.current) {
+              const rec = await createLiveRecordingRecord({
+                userId: uid,
+                title: lectureTitleRef.current,
+                courseName: courseNameRef.current,
+                mimeType: mimeTypeRef.current,
+              });
+              liveRecordingIdRef.current = rec.id;
+            }
+
+            const segIdx = liveSegmentIndexRef.current;
+            const res = await transcribeLiveWavChunk({
+              recordingId: liveRecordingIdRef.current,
+              transcriptId: liveTranscriptIdRef.current,
+              title: lectureTitleRef.current || `Live Lecture ${new Date().toLocaleDateString()}`,
+              language: languageRef.current,
+              segmentIndex: segIdx,
+              startSeconds: Number(startSec.toFixed(2)),
+              endSeconds: Number(endSec.toFixed(2)),
+              wavBlob,
+            });
+
+            if (res.transcriptId) {
+              liveTranscriptIdRef.current = res.transcriptId;
+            }
+            liveModelUsedRef.current = res.modelUsed;
+
+            if (!res.noSpeechDetected && res.text) {
+              liveSegmentIndexRef.current = segIdx + 1;
+              liveSegmentsTextRef.current.push(res.text);
+              setLiveEntries((prev) => [
+                ...prev,
+                {
+                  id: `${segIdx}-${Date.now()}`,
+                  timestampLabel: formatClock(startSec),
+                  text: res.text,
+                },
+              ]);
+              setLiveWarning(null);
+            }
+          } catch (err) {
+            setLiveWarning(
+              err instanceof Error
+                ? err.message
+                : 'Live chunk transcription failed; audio is still being saved locally.'
+            );
+          } finally {
+            liveInFlightRef.current = Math.max(0, liveInFlightRef.current - 1);
+            if (liveInFlightRef.current === 0) {
+              setLivePhase(
+                statusRef.current === 'recording'
+                  ? isSpeakingRef.current
+                    ? 'voice'
+                    : 'listening'
+                  : 'idle'
+              );
+            }
+          }
+        })
+        .catch(() => {
+          liveInFlightRef.current = Math.max(0, liveInFlightRef.current - 1);
+        });
+    },
+    []
+  );
+
+  const flushBufferedSpeech = useCallback(() => {
+    if (speechChunksRef.current.length === 0) return;
+    const merged = concatFloat32Arrays(speechChunksRef.current);
+    const startSec = speechStartSecRef.current;
+    const endSec = startSec + merged.length / TARGET_SAMPLE_RATE;
+    speechChunksRef.current = [];
+    speechSamplesCountRef.current = 0;
+    isSpeakingRef.current = false;
+    silenceMsRef.current = 0;
+    enqueueLiveSpeechSlice(merged, startSec, endSec);
+  }, [enqueueLiveSpeechSlice]);
+
   const startClockAndVisualizer = () => {
     if (clockIntervalRef.current !== null) {
       window.clearInterval(clockIntervalRef.current);
     }
-    // Interval only refreshes display; value always comes from real wall-clock timestamps
     clockIntervalRef.current = window.setInterval(() => {
       setElapsedSeconds(Math.floor(computeCurrentElapsedMs() / 1000));
     }, 250);
@@ -214,10 +425,29 @@ export function RecordingWorkspacePage({
     rafRef.current = requestAnimationFrame(updateBars);
   };
 
+  const resetLiveSessionState = () => {
+    preRollRef.current = new Float32Array(0);
+    speechChunksRef.current = [];
+    speechSamplesCountRef.current = 0;
+    isSpeakingRef.current = false;
+    silenceMsRef.current = 0;
+    speechStartSecRef.current = 0;
+    liveQueueRef.current = Promise.resolve();
+    liveInFlightRef.current = 0;
+    liveRecordingIdRef.current = null;
+    liveTranscriptIdRef.current = null;
+    liveSegmentIndexRef.current = 0;
+    liveSegmentsTextRef.current = [];
+    setLiveEntries([]);
+    setLiveWarning(null);
+    setLivePhase('idle');
+  };
+
   const handleStartRecording = async () => {
     setErrorMessage(null);
     setInfoMessage(null);
     setRecordedBlob(null);
+    resetLiveSessionState();
 
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       setErrorMessage(
@@ -249,6 +479,72 @@ export function RecordingWorkspacePage({
       analyser.fftSize = 128;
       source.connect(analyser);
       analyserRef.current = analyser;
+
+      // Real-time 16 kHz PCM capture + Voice Activity Detection (VAD) for immediate live transcription
+      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      const silentGain = audioCtx.createGain();
+      silentGain.gain.value = 0;
+      source.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(audioCtx.destination);
+      processorRef.current = processor;
+      silentGainRef.current = silentGain;
+
+      processor.onaudioprocess = (audioEvent: AudioProcessingEvent) => {
+        if (statusRef.current !== 'recording' || !liveEnabledRef.current) return;
+
+        const inputChannel = audioEvent.inputBuffer.getChannelData(0);
+        const downsampled = downsampleBufferTo16kHz(inputChannel, audioCtx.sampleRate);
+        const frameMs = (downsampled.length / TARGET_SAMPLE_RATE) * 1000;
+
+        let sumSq = 0;
+        for (let i = 0; i < downsampled.length; i++) {
+          sumSq += downsampled[i] * downsampled[i];
+        }
+        const rms = Math.sqrt(sumSq / Math.max(1, downsampled.length));
+
+        if (rms >= VAD_RMS_THRESHOLD) {
+          if (!isSpeakingRef.current) {
+            isSpeakingRef.current = true;
+            speechStartSecRef.current = computeCurrentElapsedMs() / 1000;
+            if (liveInFlightRef.current === 0) {
+              setLivePhase('voice');
+            }
+            if (preRollRef.current.length > 0) {
+              speechChunksRef.current.push(preRollRef.current);
+              speechSamplesCountRef.current += preRollRef.current.length;
+              preRollRef.current = new Float32Array(0);
+            }
+          }
+
+          silenceMsRef.current = 0;
+          speechChunksRef.current.push(downsampled);
+          speechSamplesCountRef.current += downsampled.length;
+
+          const bufferedMs = (speechSamplesCountRef.current / TARGET_SAMPLE_RATE) * 1000;
+          if (bufferedMs >= VAD_MAX_UTTERANCE_MS) {
+            flushBufferedSpeech();
+          }
+        } else if (isSpeakingRef.current) {
+          speechChunksRef.current.push(downsampled);
+          speechSamplesCountRef.current += downsampled.length;
+          silenceMsRef.current += frameMs;
+
+          if (silenceMsRef.current >= VAD_SILENCE_FLUSH_MS) {
+            flushBufferedSpeech();
+            if (liveInFlightRef.current === 0) {
+              setLivePhase('listening');
+            }
+          }
+        } else {
+          // Maintain a 350ms pre-roll ring so the first syllable of speech is never clipped
+          const combined = concatFloat32Arrays([preRollRef.current, downsampled]);
+          preRollRef.current =
+            combined.length > VAD_PRE_ROLL_SAMPLES
+              ? combined.slice(combined.length - VAD_PRE_ROLL_SAMPLES)
+              : combined;
+        }
+      };
 
       const mimeType = selectSupportedMimeType();
       mimeTypeRef.current = mimeType;
@@ -284,8 +580,8 @@ export function RecordingWorkspacePage({
           await appendRecordingChunk(sessionIdRef.current, idx, event.data);
           await saveRecordingSessionMeta({
             id: sessionIdRef.current,
-            title: lectureTitle.trim() || 'Untitled Lecture',
-            courseName: courseName.trim(),
+            title: lectureTitleRef.current.trim() || 'Untitled Lecture',
+            courseName: courseNameRef.current.trim(),
             mimeType: mimeTypeRef.current,
             startedAt: activeStartTimestampRef.current ?? Date.now(),
             elapsedMs: computeCurrentElapsedMs(),
@@ -299,6 +595,7 @@ export function RecordingWorkspacePage({
       };
 
       recorder.onerror = () => {
+        statusRef.current = 'interrupted';
         setStatus('interrupted');
         setErrorMessage(
           'Microphone capture was interrupted. Check your device connection or recover saved chunks below.'
@@ -306,9 +603,12 @@ export function RecordingWorkspacePage({
         stopVisualizationAndStream();
       };
 
-      // 5-second timeslice keeps IndexedDB continuously updated for long lectures & background tab resilience
       recorder.start(5000);
+      statusRef.current = 'recording';
       setStatus('recording');
+      if (liveTranscribeEnabled) {
+        setLivePhase('listening');
+      }
       startClockAndVisualizer();
     } catch (err) {
       stopVisualizationAndStream();
@@ -329,13 +629,16 @@ export function RecordingWorkspacePage({
   const handlePauseRecording = () => {
     const recorder = mediaRecorderRef.current;
     if (!recorder || recorder.state !== 'recording') return;
+    flushBufferedSpeech();
     if (activeStartTimestampRef.current !== null) {
       accumulatedMsRef.current += Date.now() - activeStartTimestampRef.current;
       activeStartTimestampRef.current = null;
     }
     recorder.pause();
     setElapsedSeconds(Math.floor(accumulatedMsRef.current / 1000));
+    statusRef.current = 'paused';
     setStatus('paused');
+    setLivePhase('idle');
   };
 
   const handleResumeRecording = () => {
@@ -343,12 +646,19 @@ export function RecordingWorkspacePage({
     if (!recorder || recorder.state !== 'paused') return;
     activeStartTimestampRef.current = Date.now();
     recorder.resume();
+    statusRef.current = 'recording';
     setStatus('recording');
+    if (liveTranscribeEnabled) {
+      setLivePhase('listening');
+    }
   };
 
   const handleStopRecording = async () => {
     const recorder = mediaRecorderRef.current;
     if (!recorder || (recorder.state !== 'recording' && recorder.state !== 'paused')) return;
+
+    statusRef.current = 'processing';
+    flushBufferedSpeech();
 
     const finalDurationMs = computeCurrentElapsedMs();
     activeStartTimestampRef.current = null;
@@ -363,7 +673,12 @@ export function RecordingWorkspacePage({
     });
 
     stopVisualizationAndStream();
+    // Wait for any trailing live utterance still in flight to finish transcribing
+    await liveQueueRef.current;
+
+    statusRef.current = 'completed';
     setStatus('completed');
+    setLivePhase('idle');
 
     if (sessionIdRef.current) {
       try {
@@ -373,7 +688,9 @@ export function RecordingWorkspacePage({
         );
         setRecordedBlob(blob);
         setInfoMessage(
-          `Recording stopped (${formatClock(finalSeconds)}, ${(blob.size / (1024 * 1024)).toFixed(2)} MB). Ready to transcribe with Gemini.`
+          liveSegmentsTextRef.current.length > 0
+            ? `Recording stopped (${formatClock(finalSeconds)}, ${(blob.size / (1024 * 1024)).toFixed(2)} MB). Live transcript is ready — click Save & Open Transcript to finish.`
+            : `Recording stopped (${formatClock(finalSeconds)}, ${(blob.size / (1024 * 1024)).toFixed(2)} MB). Ready to transcribe with Gemini.`
         );
         await loadRecoverableSessions();
       } catch (err) {
@@ -386,6 +703,7 @@ export function RecordingWorkspacePage({
 
   const handleRecoverSession = async (session: StoredRecordingSession) => {
     setErrorMessage(null);
+    resetLiveSessionState();
     try {
       const { blob } = await assembleSessionAudioBlob(session.id, session.mimeType);
       sessionIdRef.current = session.id;
@@ -396,6 +714,7 @@ export function RecordingWorkspacePage({
       setRecordedDuration(secs);
       setElapsedSeconds(secs);
       setRecordedBlob(blob);
+      statusRef.current = 'completed';
       setStatus('completed');
       setInfoMessage(
         `Recovered "${session.title}" (${(blob.size / (1024 * 1024)).toFixed(2)} MB) from local storage.`
@@ -409,6 +728,7 @@ export function RecordingWorkspacePage({
     await deleteStoredRecordingSession(id);
     if (sessionIdRef.current === id) {
       setRecordedBlob(null);
+      statusRef.current = 'idle';
       setStatus('idle');
       setElapsedSeconds(0);
     }
@@ -428,31 +748,66 @@ export function RecordingWorkspacePage({
         ? 'm4a'
         : 'webm';
 
-      const { transcript } = await saveRecordingAndTranscribe({
-        userId: user.id,
-        title: lectureTitle.trim() || `Lecture Recording ${new Date().toLocaleDateString()}`,
-        courseName,
-        audioBlob: recordedBlob,
-        durationSeconds: recordedDuration || elapsedSeconds,
-        sourceType: 'microphone',
-        language: settings.defaultLanguage,
-        fileName: `recording_${Date.now()}.${ext}`,
-        autoCorrect: settings.autoCorrectAfterTranscription,
-        onProgress: setProgress,
-      });
+      const finalTitle =
+        lectureTitle.trim() || `Lecture Recording ${new Date().toLocaleDateString()}`;
+      const durationSecs = recordedDuration || elapsedSeconds;
+      const fileName = `recording_${Date.now()}.${ext}`;
+
+      const result =
+        liveRecordingIdRef.current && liveSegmentsTextRef.current.length > 0
+          ? await finalizeLiveRecording({
+              userId: user.id,
+              recordingId: liveRecordingIdRef.current,
+              transcriptId: liveTranscriptIdRef.current,
+              title: finalTitle,
+              courseName,
+              audioBlob: recordedBlob,
+              durationSeconds: durationSecs,
+              language: settings.defaultLanguage,
+              fileName,
+              combinedRawText: liveSegmentsTextRef.current.join('\n\n'),
+              segmentCount: liveSegmentsTextRef.current.length,
+              modelUsed: liveModelUsedRef.current,
+              autoCorrect: settings.autoCorrectAfterTranscription,
+              onProgress: setProgress,
+            })
+          : await saveRecordingAndTranscribe({
+              userId: user.id,
+              title: finalTitle,
+              courseName,
+              audioBlob: recordedBlob,
+              durationSeconds: durationSecs,
+              sourceType: 'microphone',
+              language: settings.defaultLanguage,
+              fileName,
+              autoCorrect: settings.autoCorrectAfterTranscription,
+              onProgress: setProgress,
+            });
 
       if (sessionIdRef.current) {
         await deleteStoredRecordingSession(sessionIdRef.current);
         await loadRecoverableSessions();
       }
 
-      onOpenTranscript(transcript.id, 'editor');
+      onOpenTranscript(result.transcript.id, 'editor');
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : 'Transcription failed. Your audio remains saved locally.'
       );
     } finally {
       setTranscribing(false);
+    }
+  };
+
+  const handleCopyLiveTranscript = async () => {
+    const text = liveEntries.map((e) => `[${e.timestampLabel}] ${e.text}`).join('\n\n');
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedLive(true);
+      setTimeout(() => setCopiedLive(false), 2000);
+    } catch {
+      // Clipboard blocked
     }
   };
 
@@ -467,22 +822,33 @@ export function RecordingWorkspacePage({
             Record Lecture
           </h1>
           <p className="mt-1.5 text-sm text-[#A1A1AA]">
-            Capture clear lecture audio directly from your microphone while taking notes across tabs
-            or desktop applications.
+            Capture clear lecture audio with instant live Gemini transcription as you speak.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('upload')}
-          disabled={isRecordingOrPaused || transcribing}
-          className="rounded-lg border border-white/12 bg-[#14141D] px-4 py-2 text-xs font-medium text-white hover:border-white/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-        >
-          Upload Audio Instead
-        </button>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex items-center gap-2 rounded-lg border border-white/12 bg-[#14141D] px-3.5 py-2 text-xs font-medium text-white cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={liveTranscribeEnabled}
+              disabled={isRecordingOrPaused || transcribing}
+              onChange={(e) => setLiveTranscribeEnabled(e.target.checked)}
+              className="h-3.5 w-3.5 accent-[#FF2D55]"
+            />
+            <span>Live Voice Transcription</span>
+          </label>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('upload')}
+            disabled={isRecordingOrPaused || transcribing}
+            className="rounded-lg border border-white/12 bg-[#14141D] px-4 py-2 text-xs font-medium text-white hover:border-white/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            Upload Audio Instead
+          </button>
+        </div>
       </div>
 
-      {/* Recovery Banner for Unfinished Local Recordings */}
       {recoverableSessions.length > 0 && status === 'idle' && (
         <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-5">
           <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
@@ -693,7 +1059,13 @@ export function RecordingWorkspacePage({
                 ) : (
                   <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
-                <span>{transcribing ? 'Transcribing...' : 'Save & Transcribe'}</span>
+                <span>
+                  {transcribing
+                    ? 'Saving...'
+                    : liveEntries.length > 0
+                    ? 'Save & Open Transcript'
+                    : 'Save & Transcribe'}
+                </span>
               </button>
             )}
 
@@ -716,6 +1088,80 @@ export function RecordingWorkspacePage({
             )}
           </div>
         </div>
+
+        {/* Live Transcript Feed */}
+        {(liveTranscribeEnabled && (isRecordingOrPaused || liveEntries.length > 0 || liveWarning)) && (
+          <div className="mt-6 rounded-xl border border-white/10 bg-[#14141D] p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/8 pb-3">
+              <div className="flex items-center gap-2.5">
+                <Radio
+                  className={`h-4 w-4 ${
+                    livePhase === 'voice' || livePhase === 'transcribing'
+                      ? 'text-[#FF2D55] animate-pulse'
+                      : status === 'recording'
+                      ? 'text-emerald-400'
+                      : 'text-[#A1A1AA]'
+                  }`}
+                  aria-hidden="true"
+                />
+                <h2 className="font-display text-sm font-semibold text-white">Live Transcript</h2>
+                <span className="text-[11px] text-[#A1A1AA]">
+                  {livePhase === 'transcribing' && '· Transcribing voice with Gemini...'}
+                  {livePhase === 'voice' && '· Voice detected...'}
+                  {livePhase === 'listening' && '· Listening for voice...'}
+                  {livePhase === 'idle' && liveEntries.length > 0 && `· ${liveEntries.length} segments`}
+                </span>
+              </div>
+
+              {liveEntries.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopyLiveTranscript()}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-[#191923] px-2.5 py-1 text-[11px] font-medium text-white hover:border-white/25 transition-colors cursor-pointer"
+                >
+                  {copiedLive ? (
+                    <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  <span>{copiedLive ? 'Copied' : 'Copy'}</span>
+                </button>
+              )}
+            </div>
+
+            {liveWarning && (
+              <div
+                role="alert"
+                className="mt-3 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+              >
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{liveWarning}</span>
+              </div>
+            )}
+
+            <div
+              ref={liveScrollRef}
+              className="mt-3 max-h-64 overflow-y-auto space-y-2.5 pr-1 text-sm leading-relaxed"
+            >
+              {liveEntries.length === 0 ? (
+                <p className="py-4 text-center text-xs text-[#A1A1AA]">
+                  {status === 'recording'
+                    ? 'Start speaking — your words will appear here automatically after each phrase.'
+                    : 'No live transcript captured yet.'}
+                </p>
+              ) : (
+                liveEntries.map((entry) => (
+                  <div key={entry.id} className="flex items-start gap-3">
+                    <span className="mt-0.5 shrink-0 font-mono text-[11px] tabular-nums text-[#FF2D55]">
+                      [{entry.timestampLabel}]
+                    </span>
+                    <p className="text-white/90">{entry.text}</p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
 
         {transcribing && progress && (
           <div className="mt-6 rounded-lg border border-white/10 bg-[#14141D] p-4 text-xs">

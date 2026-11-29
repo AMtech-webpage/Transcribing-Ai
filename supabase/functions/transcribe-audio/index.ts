@@ -1,15 +1,221 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts';
-import { requireAuthenticatedUser } from '../_shared/auth.ts';
-import { corsHeaders, errorResponse, jsonResponse } from '../_shared/cors.ts';
 import {
-  callGeminiGenerateContent,
-  GeminiApiError,
-  getGeminiSecretConfig,
-} from '../_shared/gemini.ts';
+  createClient,
+  type SupabaseClient,
+  type User,
+} from 'https://esm.sh/@supabase/supabase-js@2.49.1';
+
+const corsHeaders: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+};
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      ...corsHeaders,
+      'Content-Type': 'application/json',
+    },
+  });
+}
+
+function errorResponse(
+  message: string,
+  status = 400,
+  code = 'BAD_REQUEST',
+  details?: string
+): Response {
+  return jsonResponse(
+    {
+      error: message,
+      code,
+      ...(details ? { details } : {}),
+    },
+    status
+  );
+}
+
+interface AuthenticatedContext {
+  user: User;
+  supabase: SupabaseClient;
+}
+
+async function requireAuthenticatedUser(
+  req: Request
+): Promise<AuthenticatedContext | { error: string; status: number }> {
+  const supabaseUrl = Deno.env.get('SUPABASE_URL');
+  const supabasePublicKey =
+    Deno.env.get('SUPABASE_PUBLISHABLE_KEY') ?? Deno.env.get('SUPABASE_ANON_KEY');
+
+  if (!supabaseUrl || !supabasePublicKey) {
+    return {
+      error: 'Supabase Edge Function runtime environment variables are not configured.',
+      status: 500,
+    };
+  }
+
+  const authHeader = req.headers.get('Authorization');
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return {
+      error: 'Authentication required. Please sign in to continue.',
+      status: 401,
+    };
+  }
+
+  const supabase = createClient(supabaseUrl, supabasePublicKey, {
+    global: {
+      headers: {
+        Authorization: authHeader,
+      },
+    },
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+
+  const {
+    data: { user },
+    error,
+  } = await supabase.auth.getUser();
+
+  if (error || !user) {
+    return {
+      error: 'Your session has expired or is invalid. Please sign in again.',
+      status: 401,
+    };
+  }
+
+  return { user, supabase };
+}
+
+class GeminiApiError extends Error {
+  status: number;
+  code: string;
+
+  constructor(message: string, status: number, code: string) {
+    super(message);
+    this.name = 'GeminiApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function getGeminiTranscriptionConfig(): { apiKey: string; transcriptionModel: string } {
+  const apiKey = Deno.env.get('GEMINI_API_KEY')?.trim() ?? '';
+  const transcriptionModel =
+    Deno.env.get('GEMINI_TRANSCRIPTION_MODEL')?.trim() || 'gemini-3.5-transcribe';
+
+  if (!apiKey) {
+    throw new GeminiApiError(
+      'GEMINI_API_KEY is not configured in Supabase Edge Function secrets.',
+      500,
+      'MISSING_GEMINI_API_KEY'
+    );
+  }
+
+  return { apiKey, transcriptionModel };
+}
+
+interface GeminiPart {
+  text?: string;
+  inlineData?: {
+    mimeType: string;
+    data: string;
+  };
+}
+
+async function callGeminiAudioTranscription(options: {
+  model: string;
+  apiKey: string;
+  parts: GeminiPart[];
+}): Promise<{ text: string; model: string; noSpeechDetected: boolean }> {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    options.model
+  )}:generateContent`;
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': options.apiKey,
+    },
+    body: JSON.stringify({
+      contents: [
+        {
+          role: 'user',
+          parts: options.parts,
+        },
+      ],
+    }),
+  });
+
+  if (!res.ok) {
+    let upstreamMessage = `Gemini API returned HTTP ${res.status}.`;
+    try {
+      const errJson = await res.json();
+      if (errJson?.error?.message) {
+        upstreamMessage = errJson.error.message;
+      }
+    } catch {
+      // Ignore JSON parse error
+    }
+
+    if (res.status === 429) {
+      throw new GeminiApiError(
+        'Gemini API quota or rate limit exceeded. Please wait a moment and try again.',
+        429,
+        'RATE_LIMIT_EXCEEDED'
+      );
+    }
+
+    if (res.status === 404) {
+      throw new GeminiApiError(
+        `Configured Gemini model "${options.model}" is unavailable or unsupported. Check GEMINI_TRANSCRIPTION_MODEL in Supabase secrets.`,
+        404,
+        'UNSUPPORTED_MODEL'
+      );
+    }
+
+    if (res.status === 401 || res.status === 403) {
+      throw new GeminiApiError(
+        'Gemini API authentication failed. Verify GEMINI_API_KEY in Supabase Edge Function secrets.',
+        403,
+        'INVALID_GEMINI_CREDENTIALS'
+      );
+    }
+
+    throw new GeminiApiError(upstreamMessage, res.status >= 500 ? 502 : res.status, 'GEMINI_ERROR');
+  }
+
+  const data = await res.json();
+  const candidate = data?.candidates?.[0];
+  const textParts: string[] = (candidate?.content?.parts ?? [])
+    .map((p: { text?: string }) => p.text ?? '')
+    .filter(Boolean);
+
+  const text = textParts.join('\n').trim();
+  if (!text) {
+    const finishReason = candidate?.finishReason as string | undefined;
+    // When audio contains silence or no recognizable speech, Gemini completes normally with STOP and empty text.
+    if (!finishReason || finishReason === 'STOP') {
+      return { text: '', model: options.model, noSpeechDetected: true };
+    }
+    throw new GeminiApiError(
+      `Gemini transcription stopped before returning text (reason: ${finishReason}).`,
+      502,
+      'EMPTY_GEMINI_RESPONSE'
+    );
+  }
+
+  return { text, model: options.model, noSpeechDetected: false };
+}
 
 interface TranscribeSegmentRequest {
   recordingId?: string;
-  transcriptId?: string;
+  transcriptId?: string | null;
   title?: string;
   language?: string;
   segmentIndex?: number;
@@ -56,7 +262,8 @@ Deno.serve(async (req: Request) => {
     return errorResponse('Missing audioBase64 payload.', 400, 'MISSING_AUDIO');
   }
 
-  if (!mimeType || !mimeType.startsWith('audio/')) {
+  const normalizedMimeType = mimeType?.split(';')[0]?.trim().toLowerCase() ?? '';
+  if (!normalizedMimeType.startsWith('audio/')) {
     return errorResponse(
       'Invalid or unsupported audio MIME type. Expected an audio/* MIME type.',
       400,
@@ -64,7 +271,6 @@ Deno.serve(async (req: Request) => {
     );
   }
 
-  // Enforce a safe per-segment base64 size ceiling (~20 MB raw / ~27 MB base64) for Edge Runtime memory safety
   if (audioBase64.length > 28 * 1024 * 1024) {
     return errorResponse(
       'Audio segment exceeds Edge Function size limit. Split long recordings into smaller segments before transcribing.',
@@ -74,30 +280,27 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
-    const config = getGeminiSecretConfig();
+    const config = getGeminiTranscriptionConfig();
 
     const languageInstruction =
       language && language !== 'auto'
-        ? `Primary spoken language hint: ${language}.`
+        ? `Primary language hint: ${language}.`
         : 'Detect the spoken language automatically.';
 
     const prompt = [
-      'Transcribe the spoken lecture audio verbatim and accurately.',
+      'Transcribe all spoken words in this audio accurately with natural punctuation.',
       languageInstruction,
-      'Include proper punctuation and natural paragraph breaks.',
-      'If multiple speakers are clearly audible, prefix speaker changes (e.g., "Speaker 1:", "Speaker 2:").',
-      'If timestamps are helpful across longer passages, place [MM:SS] markers at major topic shifts.',
-      'Do not summarize, omit sentences, or invent words that were not spoken.',
-      'Return only the transcript text.',
+      'If multiple speakers are clearly audible, label speaker changes (e.g., "Speaker 1:", "Speaker 2:").',
+      'Return only the spoken transcript text without commentary.',
     ].join(' ');
 
-    const result = await callGeminiGenerateContent({
+    const result = await callGeminiAudioTranscription({
       model: config.transcriptionModel,
       apiKey: config.apiKey,
       parts: [
         {
           inlineData: {
-            mimeType,
+            mimeType: normalizedMimeType,
             data: audioBase64,
           },
         },
@@ -107,8 +310,7 @@ Deno.serve(async (req: Request) => {
 
     let activeTranscriptId = transcriptId ?? null;
 
-    if (recordingId) {
-      // Ensure the user owns the recording (also enforced by RLS)
+    if (recordingId && !result.noSpeechDetected) {
       const { data: rec, error: recError } = await auth.supabase
         .from('recordings')
         .select('id, user_id')
@@ -157,7 +359,7 @@ Deno.serve(async (req: Request) => {
       }
 
       if (activeTranscriptId) {
-        await auth.supabase.from('transcript_segments').upsert(
+        const { error: segError } = await auth.supabase.from('transcript_segments').upsert(
           {
             transcript_id: activeTranscriptId,
             recording_id: recordingId,
@@ -170,6 +372,15 @@ Deno.serve(async (req: Request) => {
           },
           { onConflict: 'recording_id,segment_index' }
         );
+
+        if (segError) {
+          return errorResponse(
+            'Transcription succeeded, but saving the segment failed.',
+            500,
+            'DB_SEGMENT_SAVE_ERROR',
+            segError.message
+          );
+        }
       }
     }
 
@@ -177,6 +388,7 @@ Deno.serve(async (req: Request) => {
       transcriptId: activeTranscriptId,
       segmentIndex,
       text: result.text,
+      noSpeechDetected: result.noSpeechDetected,
       modelUsed: result.model,
     });
   } catch (err) {
