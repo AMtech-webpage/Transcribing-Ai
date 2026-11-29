@@ -120,6 +120,8 @@ export function RecordingWorkspacePage({
   const [copiedLive, setCopiedLive] = useState(false);
 
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
+  const [recordedAudioUrl, setRecordedAudioUrl] = useState<string | null>(null);
+  const [isPlayingPlayback, setIsPlayingPlayback] = useState(false);
   const [recordedDuration, setRecordedDuration] = useState(0);
   const [recoverableSessions, setRecoverableSessions] = useState<StoredRecordingSession[]>([]);
 
@@ -137,6 +139,7 @@ export function RecordingWorkspacePage({
   const rafRef = useRef<number | null>(null);
   const clockIntervalRef = useRef<number | null>(null);
   const liveScrollRef = useRef<HTMLDivElement | null>(null);
+  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
 
   // Timestamp-accurate duration tracking
   const activeStartTimestampRef = useRef<number | null>(null);
@@ -148,8 +151,10 @@ export function RecordingWorkspacePage({
   const totalBytesRef = useRef<number>(0);
   const mimeTypeRef = useRef<string>('audio/webm');
 
-  // Mutable refs for audio callback safety (prevents stale closures)
+  // Mutable refs for audio callback & global shortcut safety (prevents stale closures)
   const statusRef = useRef<RecordingStatus>('idle');
+  const recordedBlobRef = useRef<Blob | null>(null);
+  const transcribingRef = useRef<boolean>(false);
   const liveEnabledRef = useRef<boolean>(true);
   const userIdRef = useRef<string | null>(user?.id ?? null);
   const lectureTitleRef = useRef<string>('');
@@ -175,6 +180,24 @@ export function RecordingWorkspacePage({
   useEffect(() => {
     statusRef.current = status;
   }, [status]);
+
+  useEffect(() => {
+    recordedBlobRef.current = recordedBlob;
+    setIsPlayingPlayback(false);
+    if (!recordedBlob) {
+      setRecordedAudioUrl(null);
+      return;
+    }
+    const objectUrl = URL.createObjectURL(recordedBlob);
+    setRecordedAudioUrl(objectUrl);
+    return () => {
+      URL.revokeObjectURL(objectUrl);
+    };
+  }, [recordedBlob]);
+
+  useEffect(() => {
+    transcribingRef.current = transcribing;
+  }, [transcribing]);
 
   useEffect(() => {
     liveEnabledRef.current = liveTranscribeEnabled;
@@ -811,6 +834,96 @@ export function RecordingWorkspacePage({
     }
   };
 
+  const handleTogglePlayback = useCallback(() => {
+    const audio = audioPlayerRef.current;
+    if (!audio || !recordedAudioUrl) return;
+    if (audio.paused) {
+      void audio.play().catch(() => {
+        setErrorMessage('Unable to play back the recorded audio in this browser.');
+      });
+    } else {
+      audio.pause();
+    }
+  }, [recordedAudioUrl]);
+
+  const shortcutHandlersRef = useRef({
+    startRecording: handleStartRecording,
+    stopRecording: handleStopRecording,
+    pauseRecording: handlePauseRecording,
+    resumeRecording: handleResumeRecording,
+    togglePlayback: handleTogglePlayback,
+  });
+
+  shortcutHandlersRef.current = {
+    startRecording: handleStartRecording,
+    stopRecording: handleStopRecording,
+    pauseRecording: handlePauseRecording,
+    resumeRecording: handleResumeRecording,
+    togglePlayback: handleTogglePlayback,
+  };
+
+  useEffect(() => {
+    const isEditableElement = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      return target.isContentEditable;
+    };
+
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+
+      // Ctrl/Cmd + R: Toggle start/stop recording (prevents accidental page reload)
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        if (transcribingRef.current) return;
+        const current = statusRef.current;
+        if (current === 'recording' || current === 'paused') {
+          void shortcutHandlersRef.current.stopRecording();
+        } else {
+          void shortcutHandlersRef.current.startRecording();
+        }
+        return;
+      }
+
+      // Space: Play/pause recorded playback, or pause/resume active recording
+      if (
+        (e.code === 'Space' || e.key === ' ') &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
+        if (isEditableElement(e.target)) return;
+        if (
+          e.target instanceof HTMLElement &&
+          (e.target.tagName === 'BUTTON' || e.target.tagName === 'A')
+        ) {
+          return;
+        }
+
+        const current = statusRef.current;
+        if (current === 'recording') {
+          e.preventDefault();
+          shortcutHandlersRef.current.pauseRecording();
+          return;
+        }
+        if (current === 'paused') {
+          e.preventDefault();
+          shortcutHandlersRef.current.resumeRecording();
+          return;
+        }
+        if (recordedBlobRef.current && !transcribingRef.current) {
+          e.preventDefault();
+          shortcutHandlersRef.current.togglePlayback();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, []);
+
   const isRecordingOrPaused = status === 'recording' || status === 'paused';
 
   return (
@@ -1048,6 +1161,34 @@ export function RecordingWorkspacePage({
             )}
 
             {recordedBlob && !isRecordingOrPaused && (
+              <>
+                {recordedAudioUrl && (
+                  <audio
+                    ref={audioPlayerRef}
+                    src={recordedAudioUrl}
+                    onPlay={() => setIsPlayingPlayback(true)}
+                    onPause={() => setIsPlayingPlayback(false)}
+                    onEnded={() => setIsPlayingPlayback(false)}
+                    className="hidden"
+                  />
+                )}
+                <button
+                  type="button"
+                  disabled={!recordedAudioUrl}
+                  onClick={handleTogglePlayback}
+                  className="inline-flex items-center gap-2 rounded-lg border border-white/10 bg-[#14141D] px-3.5 py-2.5 text-xs font-medium text-white hover:border-white/25 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {isPlayingPlayback ? (
+                    <Pause className="h-3.5 w-3.5 text-[#FF2D55]" aria-hidden="true" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5 text-[#FF2D55]" aria-hidden="true" />
+                  )}
+                  <span>{isPlayingPlayback ? 'Pause Playback' : 'Play Recording'}</span>
+                </button>
+              </>
+            )}
+
+            {recordedBlob && !isRecordingOrPaused && (
               <button
                 type="button"
                 disabled={transcribing}
@@ -1087,6 +1228,21 @@ export function RecordingWorkspacePage({
               </button>
             )}
           </div>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center justify-end gap-4 text-[11px] text-[#A1A1AA]">
+          <span className="inline-flex items-center gap-1.5">
+            <kbd className="rounded border border-white/15 bg-[#14141D] px-1.5 py-0.5 font-mono text-[10px] text-white">
+              Ctrl/Cmd + R
+            </kbd>
+            <span>Start / Stop recording</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <kbd className="rounded border border-white/15 bg-[#14141D] px-1.5 py-0.5 font-mono text-[10px] text-white">
+              Space
+            </kbd>
+            <span>Play / Pause playback or recording</span>
+          </span>
         </div>
 
         {/* Live Transcript Feed */}
