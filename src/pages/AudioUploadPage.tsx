@@ -1,6 +1,6 @@
 import { AlertCircle, CheckCircle2, FileAudio, Upload } from 'lucide-react';
 import { useState, type ChangeEvent } from 'react';
-import { GROQ_CONFIG } from '../config/whisperx';
+import { GEMINI_CONFIG } from '../config/whisperx';
 import type { AppRoute } from '../types/whisperx';
 
 interface AudioUploadPageProps {
@@ -11,7 +11,6 @@ interface InspectedFile {
   name: string;
   sizeBytes: number;
   mimeType: string;
-  requiresSegmentation: boolean;
   isSupportedExtension: boolean;
 }
 
@@ -25,14 +24,14 @@ export function AudioUploadPage({ onNavigate }: AudioUploadPageProps) {
     if (!file) return;
 
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-    const isSupportedExtension = (GROQ_CONFIG.supportedFormats as readonly string[]).includes(ext);
-    const requiresSegmentation = file.size > GROQ_CONFIG.freeTierMaxFileBytes;
+    const isSupportedExtension = (GEMINI_CONFIG.supportedAudioFormats as readonly string[]).includes(
+      ext
+    );
 
     setSelectedFile({
       name: file.name,
       sizeBytes: file.size,
       mimeType: file.type || `audio/${ext || 'unknown'}`,
-      requiresSegmentation,
       isSupportedExtension,
     });
   };
@@ -46,13 +45,13 @@ export function AudioUploadPage({ onNavigate }: AudioUploadPageProps) {
     <div className="space-y-8">
       <div className="flex flex-col justify-between gap-4 border-b border-white/8 pb-6 sm:flex-row sm:items-end">
         <div>
-          <p className="text-xs font-medium text-[#FF2D55]">Audio Ingestion</p>
+          <p className="text-xs font-medium text-[#FF2D55]">Audio Upload</p>
           <h1 className="mt-1.5 font-display text-2xl font-bold tracking-tight text-white">
             Upload Lecture Audio
           </h1>
           <p className="mt-1.5 text-sm text-[#A1A1AA]">
-            Validate local audio files and inspect segment sizing before dispatching to Groq
-            Whisper.
+            Import an existing audio recording from your device to transcribe and turn into study
+            notes.
           </p>
         </div>
 
@@ -74,11 +73,10 @@ export function AudioUploadPage({ onNavigate }: AudioUploadPageProps) {
             <Upload className="h-5 w-5 text-[#FF2D55]" aria-hidden="true" />
           </div>
           <p className="mt-4 font-display text-base font-semibold text-white">
-            Select a lecture audio file to inspect
+            Choose an audio file from your computer
           </p>
           <p className="mt-1.5 text-xs text-[#A1A1AA]">
-            Supported formats: {GROQ_CONFIG.supportedFormats.join(', ').toUpperCase()} · Groq Free
-            Tier max 25 MB per segment
+            Supported formats: {GEMINI_CONFIG.supportedAudioFormats.join(', ').toUpperCase()}
           </p>
           <input
             id="audio-file-input"
@@ -106,44 +104,28 @@ export function AudioUploadPage({ onNavigate }: AudioUploadPageProps) {
                 type="button"
                 onClick={() =>
                   setUploadNotice(
-                    'Supabase Storage upload and Groq Edge Function transcription are scheduled for Phases 4–5. File validation ran locally without transmitting audio.'
+                    'Cloud storage upload and AI audio transcription will be connected in the upcoming transcription pipeline update.'
                   )
                 }
                 className="rounded-lg bg-[#FF2D55] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E02448] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Queue for Transcription
+                Transcribe Audio
               </button>
             </div>
 
-            <div className="mt-4 grid gap-3 border-t border-white/8 pt-4 text-xs sm:grid-cols-2">
+            <div className="mt-4 border-t border-white/8 pt-4 text-xs">
               <div className="flex items-center gap-2">
                 {selectedFile.isSupportedExtension ? (
                   <>
                     <CheckCircle2 className="h-4 w-4 text-emerald-400" aria-hidden="true" />
-                    <span className="text-white/90">Supported Groq audio container</span>
+                    <span className="text-white/90">Supported audio format ready</span>
                   </>
                 ) : (
                   <>
                     <AlertCircle className="h-4 w-4 text-amber-400" aria-hidden="true" />
                     <span className="text-amber-200">
-                      Format requires browser transcoding before Groq upload
+                      Uncommon audio format — please verify compatibility before uploading
                     </span>
-                  </>
-                )}
-              </div>
-
-              <div className="flex items-center gap-2">
-                {selectedFile.requiresSegmentation ? (
-                  <>
-                    <AlertCircle className="h-4 w-4 text-amber-400" aria-hidden="true" />
-                    <span className="text-amber-200">
-                      Exceeds 25 MB free-tier cap — valid audio segmentation required
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 className="h-4 w-4 text-emerald-400" aria-hidden="true" />
-                    <span className="text-white/90">Fits within single 25 MB Groq request</span>
                   </>
                 )}
               </div>

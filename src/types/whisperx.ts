@@ -1,6 +1,9 @@
 export type AppRoute =
   | 'landing'
-  | 'auth'
+  | 'login'
+  | 'signup'
+  | 'forgot-password'
+  | 'reset-password'
   | 'dashboard'
   | 'record'
   | 'upload'
@@ -77,8 +80,8 @@ export interface Transcript {
   user_id: string;
   title: string;
   language: string;
-  groq_model: string;
-  gemini_model?: string | null;
+  transcription_model: string;
+  intelligence_model?: string | null;
   raw_text: string;
   corrected_text?: string | null;
   word_count: number;
@@ -111,18 +114,10 @@ export interface StudyNote {
 }
 
 export interface WhisperXSettings {
-  groqModel: 'whisper-large-v3' | 'whisper-large-v3-turbo';
-  geminiModel: string;
-  maxSegmentSizeMb: number;
+  transcriptionModel: string;
+  intelligenceModel: string;
   defaultLanguage: string;
-  exportFormat: 'txt' | 'md' | 'srt' | 'json';
+  exportFormat: 'txt' | 'pdf' | 'docx';
   autoCorrectAfterTranscription: boolean;
   warnOnTabCloseWhileRecording: boolean;
-}
-
-export interface PhaseMilestone {
-  phase: number;
-  title: string;
-  summary: string;
-  status: 'completed' | 'active' | 'scheduled';
 }

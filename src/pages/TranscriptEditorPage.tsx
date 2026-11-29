@@ -20,8 +20,8 @@ export function TranscriptEditorPage({ onNavigate }: TranscriptEditorPageProps) 
             Transcript Editor
           </h1>
           <p className="mt-1.5 text-sm text-[#A1A1AA]">
-            Compare Original and AI-Corrected text side-by-side, accept or reject edits, and jump
-            by timestamp.
+            Compare original and AI-corrected transcripts side-by-side, refine text, and export for
+            revision.
           </p>
         </div>
 
@@ -29,7 +29,7 @@ export function TranscriptEditorPage({ onNavigate }: TranscriptEditorPageProps) 
           <button
             type="button"
             onClick={() =>
-              setStatusMessage('AI correction triggers Gemini via Supabase Edge Functions in Phase 6.')
+              setStatusMessage('Select or transcribe a lecture first to run AI correction.')
             }
             className="inline-flex items-center gap-2 rounded-lg bg-[#FF2D55] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#E02448] transition-colors whitespace-nowrap cursor-pointer"
           >
@@ -49,7 +49,7 @@ export function TranscriptEditorPage({ onNavigate }: TranscriptEditorPageProps) 
           <button
             type="button"
             onClick={() =>
-              setStatusMessage('Transcript exports (Markdown, TXT, SRT, JSON) complete in Phase 8.')
+              setStatusMessage('Load or transcribe a lecture first to export as TXT, PDF, or DOCX.')
             }
             className="inline-flex items-center gap-2 rounded-lg border border-white/10 bg-[#14141D] px-3 py-2 text-xs font-medium text-white hover:border-white/25 transition-colors whitespace-nowrap cursor-pointer"
           >
@@ -59,7 +59,6 @@ export function TranscriptEditorPage({ onNavigate }: TranscriptEditorPageProps) 
         </div>
       </div>
 
-      {/* Editor Toolbar */}
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div className="flex items-center gap-1 rounded-lg border border-white/8 bg-[#14141D] p-1">
           {(
@@ -109,26 +108,20 @@ export function TranscriptEditorPage({ onNavigate }: TranscriptEditorPageProps) 
         </div>
       )}
 
-      {/* Editor Workspace Panes */}
       <div
-        className={`grid gap-6 ${
-          viewMode === 'comparison' ? 'lg:grid-cols-2' : 'grid-cols-1'
-        }`}
+        className={`grid gap-6 ${viewMode === 'comparison' ? 'lg:grid-cols-2' : 'grid-cols-1'}`}
       >
         {(viewMode === 'original' || viewMode === 'comparison') && (
           <div className="rounded-xl border border-white/8 bg-[#191923] p-6">
             <div className="flex items-center justify-between border-b border-white/8 pb-3">
-              <h2 className="font-display text-sm font-semibold text-white">
-                Original Whisper Transcript
-              </h2>
-              <span className="font-mono text-xs text-[#A1A1AA]">Verbatim segments</span>
+              <h2 className="font-display text-sm font-semibold text-white">Original Transcript</h2>
+              <span className="font-mono text-xs text-[#A1A1AA]">Verbatim</span>
             </div>
             <div className="flex flex-col items-center justify-center py-16 text-center">
               <FileText className="h-6 w-6 text-[#A1A1AA]" aria-hidden="true" />
-              <p className="mt-3 text-xs font-medium text-white">No transcript loaded</p>
+              <p className="mt-3 text-xs font-medium text-white">No transcript selected</p>
               <p className="mt-1 max-w-xs text-xs text-[#A1A1AA]">
-                Record or upload a lecture once Phases 2–5 are active to inspect timestamped Groq
-                Whisper segments here.
+                Record or upload a lecture to view and edit timestamped transcription segments here.
               </p>
             </div>
           </div>
@@ -145,11 +138,11 @@ export function TranscriptEditorPage({ onNavigate }: TranscriptEditorPageProps) 
             <div className="flex flex-col items-center justify-center py-16 text-center">
               <Sparkles className="h-6 w-6 text-[#A1A1AA]" aria-hidden="true" />
               <p className="mt-3 text-xs font-medium text-white">
-                Gemini contextual correction awaiting transcript
+                AI proofreading ready when transcript loads
               </p>
               <p className="mt-1 max-w-xs text-xs text-[#A1A1AA]">
-                Uncertain corrections are flagged for manual review so scientific terminology and
-                lecturer intent are never altered silently.
+                Spelling, grammar, and punctuation are refined while preserving technical terms and
+                flagging uncertain edits.
               </p>
               <button
                 type="button"

@@ -17,7 +17,7 @@ export function StudyAssistantPage({ onNavigate }: StudyAssistantPageProps) {
     e.preventDefault();
     if (!question.trim()) return;
     setNotice(
-      'Transcript-grounded Q&A connects to Gemini via Supabase Edge Functions in Phase 7. Select a transcribed lecture first so answers cite lecture material vs external knowledge.'
+      'Select a saved lecture transcript first so answers are grounded in what was taught in class.'
     );
     setQuestion('');
   };
@@ -26,13 +26,13 @@ export function StudyAssistantPage({ onNavigate }: StudyAssistantPageProps) {
     <div className="space-y-8">
       <div className="flex flex-col justify-between gap-4 border-b border-white/8 pb-6 sm:flex-row sm:items-end">
         <div>
-          <p className="text-xs font-medium text-[#FF2D55]">Gemini Study Engine</p>
+          <p className="text-xs font-medium text-[#FF2D55]">Study Workspace</p>
           <h1 className="mt-1.5 font-display text-2xl font-bold tracking-tight text-white">
             AI Study Assistant
           </h1>
           <p className="mt-1.5 text-sm text-[#A1A1AA]">
-            Generate lecture summaries, definitions, flashcards, and practice questions strictly
-            grounded in your transcript.
+            Generate lecture summaries, definitions, revision notes, and practice questions from
+            your saved transcripts.
           </p>
         </div>
 
@@ -45,13 +45,12 @@ export function StudyAssistantPage({ onNavigate }: StudyAssistantPageProps) {
         </button>
       </div>
 
-      {/* Study Material Tabs */}
       <div className="flex flex-wrap items-center gap-1 rounded-lg border border-white/8 bg-[#14141D] p-1 w-fit">
         {(
           [
             { id: 'summary', label: 'Lecture Summary', icon: BookOpen },
-            { id: 'notes', label: 'Study Notes & Terms', icon: ListChecks },
-            { id: 'flashcards', label: 'Flashcards', icon: Layers },
+            { id: 'notes', label: 'Notes & Definitions', icon: ListChecks },
+            { id: 'flashcards', label: 'Revision Cards', icon: Layers },
             { id: 'questions', label: 'Practice Questions', icon: HelpCircle },
           ] as const
         ).map((tab) => {
@@ -75,47 +74,44 @@ export function StudyAssistantPage({ onNavigate }: StudyAssistantPageProps) {
       </div>
 
       <div className="grid gap-6 lg:grid-cols-12">
-        {/* Study Artifact Output Area */}
         <div className="rounded-xl border border-white/8 bg-[#191923] p-6 lg:col-span-7">
           <div className="border-b border-white/8 pb-4">
-            <h2 className="font-display text-base font-semibold text-white capitalize">
-              {activeTab === 'summary' && 'Structured Lecture Summary'}
-              {activeTab === 'notes' && 'Detailed Notes, Definitions & Concepts'}
-              {activeTab === 'flashcards' && 'Active Recall Flashcards'}
-              {activeTab === 'questions' && 'Exam Practice Questions'}
+            <h2 className="font-display text-base font-semibold text-white">
+              {activeTab === 'summary' && 'Lecture Summary'}
+              {activeTab === 'notes' && 'Organised Notes & Key Definitions'}
+              {activeTab === 'flashcards' && 'Active Recall Cards'}
+              {activeTab === 'questions' && 'Revision Practice Questions'}
             </h2>
             <p className="mt-0.5 text-xs text-[#A1A1AA]">
-              Grounded in the selected transcript · Phase 7 Gemini integration
+              Generated strictly from the selected lecture transcript
             </p>
           </div>
 
           <div className="flex flex-col items-center justify-center py-16 text-center">
             <BookOpen className="h-6 w-6 text-[#A1A1AA]" aria-hidden="true" />
-            <p className="mt-3 text-xs font-medium text-white">No active lecture selected</p>
+            <p className="mt-3 text-xs font-medium text-white">No lecture selected</p>
             <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-[#A1A1AA]">
-              Once a lecture is transcribed, WHISPERX will extract topics, definitions, examples,
-              and revision cards without inventing unsupported claims.
+              Choose a transcribed lecture from your library to summarise key ideas, extract
+              definitions, and build revision questions.
             </p>
           </div>
         </div>
 
-        {/* Ask Questions About Lecture */}
         <div className="flex flex-col justify-between rounded-xl border border-white/8 bg-[#191923] p-6 lg:col-span-5">
           <div>
             <div className="border-b border-white/8 pb-4">
               <h2 className="font-display text-base font-semibold text-white">
-                Ask About the Lecture
+                Ask About This Lecture
               </h2>
               <p className="mt-0.5 text-xs text-[#A1A1AA]">
-                Primary source: transcript · External knowledge clearly labeled
+                Answers cite your lecture transcript first
               </p>
             </div>
 
             <div className="py-10 text-center">
               <p className="text-xs leading-relaxed text-[#A1A1AA]">
-                Ask questions about any concept, formula, or definition covered in the lecture. If
-                the transcript does not cover the answer, the assistant explicitly flags external
-                explanation.
+                Ask questions about any concept, formula, or definition covered in class. Any
+                additional background explanation beyond the transcript is clearly marked.
               </p>
             </div>
 

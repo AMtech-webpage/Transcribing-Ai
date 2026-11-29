@@ -5,6 +5,7 @@ import {
   Home,
   LayoutDashboard,
   Library,
+  LogOut,
   Menu,
   Mic,
   Settings,
@@ -12,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
+import { useAuth } from '../../context/AuthContext';
 import type { AppRoute } from '../../types/whisperx';
 
 interface WorkspaceShellProps {
@@ -42,7 +44,10 @@ const SECONDARY_NAV: NavItem[] = [
 
 const ROUTE_TITLES: Record<AppRoute, string> = {
   landing: 'Home',
-  auth: 'Authentication',
+  login: 'Sign In',
+  signup: 'Create Account',
+  'forgot-password': 'Forgot Password',
+  'reset-password': 'Reset Password',
   dashboard: 'Dashboard',
   record: 'Recording Workspace',
   upload: 'Audio Upload',
@@ -54,11 +59,26 @@ const ROUTE_TITLES: Record<AppRoute, string> = {
 };
 
 export function WorkspaceShell({ currentRoute, onNavigate, children }: WorkspaceShellProps) {
+  const { user, signOut } = useAuth();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+
+  const displayName =
+    (user?.user_metadata?.full_name as string | undefined)?.trim() ||
+    user?.email?.split('@')[0] ||
+    'Account';
 
   const handleSelect = (route: AppRoute) => {
     setSidebarOpen(false);
     onNavigate(route);
+  };
+
+  const handleLogout = async () => {
+    setSigningOut(true);
+    await signOut();
+    setSigningOut(false);
+    setSidebarOpen(false);
+    onNavigate('landing');
   };
 
   const renderNavButton = (item: NavItem) => {
@@ -87,7 +107,6 @@ export function WorkspaceShell({ currentRoute, onNavigate, children }: Workspace
 
   return (
     <div className="flex min-h-screen bg-[#09090F] text-white">
-      {/* Mobile Sidebar Backdrop */}
       {sidebarOpen && (
         <div
           className="fixed inset-0 z-40 bg-black/60 backdrop-blur-xs lg:hidden"
@@ -96,7 +115,6 @@ export function WorkspaceShell({ currentRoute, onNavigate, children }: Workspace
         />
       )}
 
-      {/* Sidebar Navigation (260px fixed on desktop, drawer on mobile) */}
       <aside
         aria-label="Workspace navigation"
         className={`fixed inset-y-0 left-0 z-50 flex w-[260px] flex-col border-r border-white/8 bg-[#14141D] transition-transform duration-200 lg:static lg:translate-x-0 ${
@@ -122,38 +140,43 @@ export function WorkspaceShell({ currentRoute, onNavigate, children }: Workspace
         </div>
 
         <div className="flex flex-1 flex-col justify-between overflow-y-auto px-3 py-5">
-          <div className="space-y-1">
-            {PRIMARY_NAV.map(renderNavButton)}
-          </div>
+          <div className="space-y-1">{PRIMARY_NAV.map(renderNavButton)}</div>
 
           <div className="space-y-4 pt-6 border-t border-white/8">
             <div className="space-y-1">{SECONDARY_NAV.map(renderNavButton)}</div>
 
-            <div className="space-y-1 pt-2 border-t border-white/8">
-              <button
-                type="button"
-                onClick={() => handleSelect('auth')}
-                className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-[#A1A1AA] transition-colors hover:bg-[#191923]/60 hover:text-white whitespace-nowrap cursor-pointer"
-              >
-                <User className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Sign In / Account</span>
-              </button>
+            <div className="space-y-2 pt-3 border-t border-white/8">
+              <div className="px-3 py-1">
+                <p className="truncate text-xs font-semibold text-white">{displayName}</p>
+                {user?.email && (
+                  <p className="truncate text-[11px] text-[#A1A1AA]">{user.email}</p>
+                )}
+              </div>
+
               <button
                 type="button"
                 onClick={() => handleSelect('landing')}
                 className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-[#A1A1AA] transition-colors hover:bg-[#191923]/60 hover:text-white whitespace-nowrap cursor-pointer"
               >
                 <Home className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Landing Page</span>
+                <span>Home</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={signingOut}
+                onClick={handleLogout}
+                className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-[#A1A1AA] transition-colors hover:bg-[#191923]/60 hover:text-white disabled:opacity-60 whitespace-nowrap cursor-pointer"
+              >
+                <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{signingOut ? 'Signing Out...' : 'Sign Out'}</span>
               </button>
             </div>
           </div>
         </div>
       </aside>
 
-      {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top Header */}
         <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-white/8 bg-[#09090F]/85 px-6 backdrop-blur-xl">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -194,7 +217,6 @@ export function WorkspaceShell({ currentRoute, onNavigate, children }: Workspace
           </div>
         </header>
 
-        {/* Page Viewport */}
         <main className="flex-1 px-6 py-8 lg:px-10">
           <div className="mx-auto max-w-[1200px]">{children}</div>
         </main>

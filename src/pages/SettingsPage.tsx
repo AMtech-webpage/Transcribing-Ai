@@ -1,6 +1,6 @@
 import { CheckCircle2, RotateCcw, Save } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
-import { DEFAULT_SETTINGS, GROQ_CONFIG } from '../config/whisperx';
+import { DEFAULT_SETTINGS } from '../config/whisperx';
 import type { WhisperXSettings } from '../types/whisperx';
 
 interface SettingsPageProps {
@@ -29,13 +29,12 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
   return (
     <div className="space-y-8">
       <div className="border-b border-white/8 pb-6">
-        <p className="text-xs font-medium text-[#FF2D55]">Workspace Configuration</p>
+        <p className="text-xs font-medium text-[#FF2D55]">Preferences</p>
         <h1 className="mt-1.5 font-display text-2xl font-bold tracking-tight text-white">
           Settings
         </h1>
         <p className="mt-1.5 text-sm text-[#A1A1AA]">
-          Configure transcription models, safe segment thresholds, and recording behavior. API
-          secrets remain strictly on Supabase Edge Functions.
+          Customise your transcription defaults, export format, and recording safeguards.
         </p>
       </div>
 
@@ -43,75 +42,31 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
         <div className="rounded-xl border border-white/8 bg-[#191923] p-6 space-y-6">
           <div className="border-b border-white/8 pb-4">
             <h2 className="font-display text-base font-semibold text-white">
-              AI Pipeline Preferences
+              Transcription & Export Defaults
             </h2>
             <p className="mt-0.5 text-xs text-[#A1A1AA]">
-              Model identifiers passed to secure Supabase Edge Functions
+              Choose your preferred language, AI processing models, and download format
             </p>
           </div>
 
           <div className="grid gap-6 sm:grid-cols-2">
             <div>
-              <label htmlFor="groq-model" className="block text-xs font-medium text-white">
-                Groq Transcription Model
+              <label htmlFor="default-language" className="block text-xs font-medium text-white">
+                Primary Lecture Language
               </label>
               <select
-                id="groq-model"
-                value={draft.groqModel}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    groqModel: e.target.value as WhisperXSettings['groqModel'],
-                  })
-                }
+                id="default-language"
+                value={draft.defaultLanguage}
+                onChange={(e) => setDraft({ ...draft, defaultLanguage: e.target.value })}
                 className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#14141D] px-3.5 py-2.5 text-sm text-white focus:border-[#FF2D55] focus:outline-none"
               >
-                <option value={GROQ_CONFIG.preferredModel}>
-                  whisper-large-v3 (Highest accuracy)
-                </option>
-                <option value={GROQ_CONFIG.fastModel}>
-                  whisper-large-v3-turbo (Faster throughput)
-                </option>
+                <option value="en">English</option>
+                <option value="es">Spanish</option>
+                <option value="fr">French</option>
+                <option value="de">German</option>
+                <option value="pt">Portuguese</option>
+                <option value="auto">Auto-detect</option>
               </select>
-            </div>
-
-            <div>
-              <label htmlFor="gemini-model" className="block text-xs font-medium text-white">
-                Configurable Gemini Model Identifier
-              </label>
-              <input
-                id="gemini-model"
-                type="text"
-                value={draft.geminiModel}
-                onChange={(e) => setDraft({ ...draft, geminiModel: e.target.value })}
-                className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#14141D] px-3.5 py-2.5 font-mono text-sm text-white focus:border-[#FF2D55] focus:outline-none"
-              />
-              <p className="mt-1.5 text-[11px] text-[#A1A1AA]">
-                Verified against official Gemini API availability during Phase 6 deployment.
-              </p>
-            </div>
-
-            <div>
-              <label htmlFor="segment-size" className="block text-xs font-medium text-white">
-                Max Audio Segment Target (MB)
-              </label>
-              <input
-                id="segment-size"
-                type="number"
-                min={5}
-                max={24}
-                value={draft.maxSegmentSizeMb}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    maxSegmentSizeMb: Math.min(24, Math.max(5, Number(e.target.value) || 20)),
-                  })
-                }
-                className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#14141D] px-3.5 py-2.5 font-mono text-sm tabular-nums text-white focus:border-[#FF2D55] focus:outline-none"
-              />
-              <p className="mt-1.5 text-[11px] text-[#A1A1AA]">
-                Capped at 24 MB to stay safely under Groq’s 25 MB free-tier upload limit.
-              </p>
             </div>
 
             <div>
@@ -129,11 +84,39 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
                 }
                 className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#14141D] px-3.5 py-2.5 text-sm text-white focus:border-[#FF2D55] focus:outline-none"
               >
-                <option value="md">Markdown (.md)</option>
+                <option value="pdf">PDF Document (.pdf)</option>
+                <option value="docx">Word Document (.docx)</option>
                 <option value="txt">Plain Text (.txt)</option>
-                <option value="srt">SubRip Subtitles (.srt)</option>
-                <option value="json">Structured JSON (.json)</option>
               </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="transcription-model"
+                className="block text-xs font-medium text-white"
+              >
+                Audio Transcription Model
+              </label>
+              <input
+                id="transcription-model"
+                type="text"
+                value={draft.transcriptionModel}
+                onChange={(e) => setDraft({ ...draft, transcriptionModel: e.target.value })}
+                className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#14141D] px-3.5 py-2.5 font-mono text-sm text-white focus:border-[#FF2D55] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="intelligence-model" className="block text-xs font-medium text-white">
+                Study & Proofreading Model
+              </label>
+              <input
+                id="intelligence-model"
+                type="text"
+                value={draft.intelligenceModel}
+                onChange={(e) => setDraft({ ...draft, intelligenceModel: e.target.value })}
+                className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#14141D] px-3.5 py-2.5 font-mono text-sm text-white focus:border-[#FF2D55] focus:outline-none"
+              />
             </div>
           </div>
 
@@ -141,11 +124,10 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
             <label className="flex items-center justify-between gap-4 cursor-pointer">
               <div>
                 <p className="text-xs font-medium text-white">
-                  Run Gemini contextual correction automatically
+                  Automatically proofread transcripts after transcription
                 </p>
                 <p className="text-[11px] text-[#A1A1AA]">
-                  Automatically refine grammar and preserve technical terminology after Whisper
-                  completes.
+                  Fixes grammar and punctuation while keeping technical terminology intact.
                 </p>
               </div>
               <input
@@ -161,10 +143,10 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
             <label className="flex items-center justify-between gap-4 cursor-pointer">
               <div>
                 <p className="text-xs font-medium text-white">
-                  Warn before closing tab during active recording
+                  Warn before closing tab during an active recording
                 </p>
                 <p className="text-[11px] text-[#A1A1AA]">
-                  Protects active lecture capture against accidental browser tab closure.
+                  Helps prevent accidental interruption while capturing a lecture.
                 </p>
               </div>
               <input
@@ -185,7 +167,7 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
             className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300"
           >
             <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Workspace preferences saved for this session.</span>
+            <span>Preferences saved for this session.</span>
           </div>
         )}
 

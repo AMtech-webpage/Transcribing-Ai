@@ -4,12 +4,8 @@
 -- Tables: profiles, recordings, transcripts, transcript_segments, ai_summaries, study_notes
 -- ==============================================================================
 
--- Enable UUID generation extension if not already enabled
 create extension if not exists "pgcrypto";
 
--- ------------------------------------------------------------------------------
--- Utility Trigger: Automatically maintain updated_at timestamps
--- ------------------------------------------------------------------------------
 create or replace function public.set_updated_at()
 returns trigger
 language plpgsql
@@ -48,11 +44,11 @@ create policy "Users can update their own profile"
   using (auth.uid() = id)
   with check (auth.uid() = id);
 
+drop trigger if exists trg_profiles_updated_at on public.profiles;
 create trigger trg_profiles_updated_at
   before update on public.profiles
   for each row execute procedure public.set_updated_at();
 
--- Automatically provision a profile row on auth.users signup
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
@@ -116,6 +112,7 @@ create policy "Users can delete their own recordings"
   on public.recordings for delete
   using (auth.uid() = user_id);
 
+drop trigger if exists trg_recordings_updated_at on public.recordings;
 create trigger trg_recordings_updated_at
   before update on public.recordings
   for each row execute procedure public.set_updated_at();
@@ -129,8 +126,8 @@ create table if not exists public.transcripts (
   user_id uuid not null references auth.users(id) on delete cascade,
   title text not null,
   language text not null default 'en',
-  groq_model text not null default 'whisper-large-v3',
-  gemini_model text,
+  transcription_model text not null default 'gemini-3.5-transcribe',
+  intelligence_model text,
   raw_text text not null default '',
   corrected_text text,
   word_count integer not null default 0 check (word_count >= 0),
@@ -161,6 +158,7 @@ create policy "Users can delete their own transcripts"
   on public.transcripts for delete
   using (auth.uid() = user_id);
 
+drop trigger if exists trg_transcripts_updated_at on public.transcripts;
 create trigger trg_transcripts_updated_at
   before update on public.transcripts
   for each row execute procedure public.set_updated_at();
@@ -275,12 +273,13 @@ create policy "Users can delete their own study notes"
   on public.study_notes for delete
   using (auth.uid() = user_id);
 
+drop trigger if exists trg_study_notes_updated_at on public.study_notes;
 create trigger trg_study_notes_updated_at
   before update on public.study_notes
   for each row execute procedure public.set_updated_at();
 
 -- ------------------------------------------------------------------------------
--- 7. PRIVATE STORAGE BUCKET FOR LECTURE AUDIO (Optional persistence)
+-- 7. PRIVATE STORAGE BUCKET FOR LECTURE AUDIO
 -- ------------------------------------------------------------------------------
 insert into storage.buckets (id, name, public)
 values ('lecture-audio', 'lecture-audio', false)

@@ -3,10 +3,11 @@ import { useState } from 'react';
 import type { AppRoute } from '../../types/whisperx';
 
 interface LandingHeaderProps {
+  isAuthenticated: boolean;
   onNavigate: (route: AppRoute) => void;
 }
 
-export function LandingHeader({ onNavigate }: LandingHeaderProps) {
+export function LandingHeader({ isAuthenticated, onNavigate }: LandingHeaderProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const handleSectionScroll = (sectionId: string) => {
@@ -45,34 +46,34 @@ export function LandingHeader({ onNavigate }: LandingHeaderProps) {
             }}
             className="transition-colors duration-150 hover:text-white whitespace-nowrap shrink-0"
           >
-            Capabilities
+            Features
           </a>
           <a
-            href="#architecture"
+            href="#study-workspace"
             onClick={(e) => {
               e.preventDefault();
-              handleSectionScroll('architecture');
+              handleSectionScroll('study-workspace');
             }}
             className="transition-colors duration-150 hover:text-white whitespace-nowrap shrink-0"
           >
-            Architecture
+            Study Tools
           </a>
           <a
-            href="#workflow"
+            href="#how-it-works"
             onClick={(e) => {
               e.preventDefault();
-              handleSectionScroll('workflow');
+              handleSectionScroll('how-it-works');
             }}
             className="transition-colors duration-150 hover:text-white whitespace-nowrap shrink-0"
           >
-            Workflow
+            How It Works
           </a>
           <button
             type="button"
-            onClick={() => onNavigate('dashboard')}
+            onClick={() => onNavigate(isAuthenticated ? 'dashboard' : 'login')}
             className="transition-colors duration-150 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Dashboard
+            {isAuthenticated ? 'Dashboard' : 'Sign In'}
           </button>
         </nav>
 
@@ -80,10 +81,10 @@ export function LandingHeader({ onNavigate }: LandingHeaderProps) {
         <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
-            onClick={() => onNavigate('dashboard')}
+            onClick={() => onNavigate(isAuthenticated ? 'dashboard' : 'signup')}
             className="hidden sm:inline-flex items-center justify-center rounded-lg bg-[#FF2D55] px-4 py-2 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[#E02448] whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Open Workspace
+            {isAuthenticated ? 'Open Dashboard' : 'Get Started'}
           </button>
           <button
             type="button"
@@ -106,41 +107,41 @@ export function LandingHeader({ onNavigate }: LandingHeaderProps) {
               onClick={() => handleSectionScroll('capabilities')}
               className="py-2 text-left transition-colors hover:text-white cursor-pointer"
             >
-              Capabilities
+              Features
             </button>
             <button
               type="button"
-              onClick={() => handleSectionScroll('architecture')}
+              onClick={() => handleSectionScroll('study-workspace')}
               className="py-2 text-left transition-colors hover:text-white cursor-pointer"
             >
-              Architecture
+              Study Tools
             </button>
             <button
               type="button"
-              onClick={() => handleSectionScroll('workflow')}
+              onClick={() => handleSectionScroll('how-it-works')}
               className="py-2 text-left transition-colors hover:text-white cursor-pointer"
             >
-              Workflow
+              How It Works
             </button>
             <button
               type="button"
               onClick={() => {
                 setMobileOpen(false);
-                onNavigate('auth');
+                onNavigate(isAuthenticated ? 'dashboard' : 'login');
               }}
               className="py-2 text-left transition-colors hover:text-white cursor-pointer"
             >
-              Sign In
+              {isAuthenticated ? 'Dashboard' : 'Sign In'}
             </button>
             <button
               type="button"
               onClick={() => {
                 setMobileOpen(false);
-                onNavigate('dashboard');
+                onNavigate(isAuthenticated ? 'dashboard' : 'signup');
               }}
               className="mt-2 w-full rounded-lg bg-[#FF2D55] px-4 py-2.5 text-center text-sm font-semibold text-white transition-colors hover:bg-[#E02448] cursor-pointer"
             >
-              Open Workspace
+              {isAuthenticated ? 'Open Dashboard' : 'Get Started'}
             </button>
           </nav>
         </div>

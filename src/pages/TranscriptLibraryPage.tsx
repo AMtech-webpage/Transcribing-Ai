@@ -19,7 +19,7 @@ export function TranscriptLibraryPage({ onNavigate }: TranscriptLibraryPageProps
             Transcript Library
           </h1>
           <p className="mt-1.5 text-sm text-[#A1A1AA]">
-            Browse, filter, and open lecture transcripts stored in your Supabase workspace.
+            Browse, search, edit, rename, and export your saved lecture transcripts.
           </p>
         </div>
 
@@ -33,7 +33,6 @@ export function TranscriptLibraryPage({ onNavigate }: TranscriptLibraryPageProps
         </button>
       </div>
 
-      {/* Filter & Search Bar */}
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div className="relative flex-1 max-w-md">
           <Search
@@ -55,7 +54,7 @@ export function TranscriptLibraryPage({ onNavigate }: TranscriptLibraryPageProps
             [
               { id: 'all', label: 'All' },
               { id: 'corrected', label: 'AI-Corrected' },
-              { id: 'raw', label: 'Raw Only' },
+              { id: 'raw', label: 'Original Only' },
             ] as const
           ).map((tab) => (
             <button
@@ -74,7 +73,6 @@ export function TranscriptLibraryPage({ onNavigate }: TranscriptLibraryPageProps
         </div>
       </div>
 
-      {/* Honest Empty State */}
       <div className="flex flex-col items-center justify-center rounded-xl border border-white/8 bg-[#191923] px-6 py-16 text-center">
         <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-white/10 bg-[#14141D]">
           <Library className="h-5 w-5 text-[#A1A1AA]" aria-hidden="true" />
@@ -83,11 +81,9 @@ export function TranscriptLibraryPage({ onNavigate }: TranscriptLibraryPageProps
           Your transcript library is empty
         </h2>
         <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[#A1A1AA]">
-          {searchQuery
-            ? `No stored transcripts match "${searchQuery}". `
-            : ''}
-          Transcripts created via Groq Whisper (Phase 5) and Gemini correction (Phase 6) will be
-          listed here with timestamps, word counts, and export shortcuts.
+          {searchQuery ? `No saved transcripts match "${searchQuery}". ` : ''}
+          Recorded and uploaded lectures will appear here with recording dates, durations, and TXT,
+          PDF, or DOCX export options.
         </p>
       </div>
     </div>
