@@ -1,5 +1,6 @@
 import { Menu, X } from 'lucide-react';
 import { useState } from 'react';
+import { ThemeToggle } from '../ui/ThemeToggle';
 import type { AppRoute } from '../../types/whisperx';
 
 interface LandingHeaderProps {
@@ -77,8 +78,9 @@ export function LandingHeader({ isAuthenticated, onNavigate }: LandingHeaderProp
           </button>
         </nav>
 
-        {/* Zone 3: 1 primary action */}
+        {/* Zone 3: Theme toggle + primary action */}
         <div className="flex items-center gap-3 shrink-0">
+          <ThemeToggle compact />
           <button
             type="button"
             onClick={() => onNavigate(isAuthenticated ? 'dashboard' : 'signup')}

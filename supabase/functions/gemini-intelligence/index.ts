@@ -254,6 +254,9 @@ interface IntelligenceRequest {
   transcriptId?: string;
   transcriptText?: string;
   title?: string;
+  courseName?: string;
+  customVocabulary?: string[];
+  lowConfidenceWords?: string[];
   noteType?: 'detailed_notes' | 'flashcards' | 'practice_questions' | 'revision_sheet';
   question?: string;
   history?: Array<{ role: 'user' | 'assistant'; text: string }>;
@@ -309,13 +312,42 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // 1. INTELLIGENT TRANSCRIPT CORRECTION
+    // 1. INTELLIGENT TRANSCRIPT CORRECTION (Nigerian-accented English & Domain Terminology Aware)
     if (body.action === 'correct_transcript') {
+      const vocabList = Array.isArray(body.customVocabulary)
+        ? body.customVocabulary.map((t) => String(t).trim()).filter(Boolean).slice(0, 100)
+        : [];
+      const lowConfList = Array.isArray(body.lowConfidenceWords)
+        ? body.lowConfidenceWords.map((w) => String(w).trim()).filter(Boolean).slice(0, 60)
+        : [];
+
+      const contextLines: string[] = [];
+      if (body.courseName?.trim()) {
+        contextLines.push(`Course / Subject: ${body.courseName.trim()}`);
+      }
+      if (vocabList.length > 0) {
+        contextLines.push(`Custom Course Vocabulary & Names: ${vocabList.join(', ')}`);
+      }
+      if (lowConfList.length > 0) {
+        contextLines.push(
+          `Words flagged with low ASR confidence (inspect carefully): ${lowConfList.join(', ')}`
+        );
+      }
+
       const result = await callGeminiGenerateContent({
         model: config.intelligenceModel,
         apiKey: config.apiKey,
-        systemInstruction:
-          'You are an academic transcription editor. Fix spelling, grammar, punctuation, and obvious speech-recognition slips when strongly supported by context. NEVER invent missing statements, NEVER summarize, and NEVER alter technical terminology, scientific definitions, proper names, or the lecturer’s meaning. Flag any uncertain edits.',
+        systemInstruction: [
+          'You are an academic transcription editor specialising in Nigerian-accented English lectures.',
+          'Understand that the lecturer may speak Nigerian English naturally, including Nigerian English cadence, phonological patterns, local academic expressions (e.g., carry-over, handout, screening, course mate), Nigerian names, places, and institutions.',
+          'Fix obvious spelling, grammar, punctuation, and speech-recognition mishearings when strongly supported by context and the provided custom vocabulary.',
+          'STRICT RULES:',
+          '1. Preserve the lecturer’s original meaning, teaching style, and speaker labels/timestamps.',
+          '2. Preserve technical terminology, scientific definitions, and proper names.',
+          '3. NEVER invent sentences, examples, or missing information.',
+          '4. NEVER replace unfamiliar Nigerian expressions or local idioms with unrelated standard-English words.',
+          '5. When a phrase or low-confidence word is genuinely ambiguous, keep the closest wording or mark it in uncertainSpans for manual review instead of guessing.',
+        ].join(' '),
         responseMimeType: 'application/json',
         responseSchema: {
           type: 'OBJECT',
@@ -338,7 +370,9 @@ Deno.serve(async (req: Request) => {
         },
         parts: [
           {
-            text: `Proofread and correct the following lecture transcript while strictly preserving meaning and technical terms:\n\n${transcriptText}`,
+            text: `${
+              contextLines.length > 0 ? `${contextLines.join('\n')}\n\n` : ''
+            }Proofread and contextually correct the following lecture transcript while strictly preserving meaning, speaker labels, Nigerian expressions, and technical terms:\n\n${transcriptText}`,
           },
         ],
       });
@@ -355,6 +389,7 @@ Deno.serve(async (req: Request) => {
             corrected_text: parsed.correctedText,
             intelligence_model: result.model,
             is_corrected: true,
+            uncertain_spans: parsed.uncertainSpans ?? [],
           })
           .eq('id', body.transcriptId)
           .eq('user_id', auth.user.id);

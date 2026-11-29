@@ -81,7 +81,7 @@ export function DashboardPage({ onNavigate, onOpenTranscript }: DashboardPagePro
     {
       label: 'Processing Status',
       value: activeJobsCount > 0 ? `${activeJobsCount} Active` : 'Idle',
-      note: activeJobsCount > 0 ? 'Gemini transcription running' : 'No active jobs',
+      note: activeJobsCount > 0 ? 'Deepgram transcription running' : 'No active jobs',
     },
     {
       label: 'Study Materials',

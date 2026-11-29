@@ -1,16 +1,28 @@
 import {
   AlertCircle,
   AlertTriangle,
+  BookMarked,
   CheckCircle2,
   Loader2,
+  Moon,
+  Plus,
   RotateCcw,
   Save,
   Server,
+  Sun,
+  Trash2,
 } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { DEFAULT_SETTINGS } from '../config/whisperx';
-import { checkGeminiEdgeHealth } from '../services/whisperxApi';
-import type { WhisperXSettings } from '../types/whisperx';
+import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
+import {
+  checkGeminiEdgeHealth,
+  deleteCourseVocabulary,
+  fetchCourseVocabularies,
+  upsertCourseVocabulary,
+} from '../services/whisperxApi';
+import type { CourseVocabulary, WhisperXSettings } from '../types/whisperx';
 
 interface SettingsPageProps {
   settings: WhisperXSettings;
@@ -18,6 +30,8 @@ interface SettingsPageProps {
 }
 
 export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
+  const { user } = useAuth();
+  const { theme, setTheme } = useTheme();
   const [draft, setDraft] = useState<WhisperXSettings>(settings);
   const [showLiveCostWarning, setShowLiveCostWarning] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
@@ -30,6 +44,27 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
     transcriptionModel: string;
     intelligenceModel: string;
   } | null>(null);
+
+  const [vocabularies, setVocabularies] = useState<CourseVocabulary[]>([]);
+  const [vocabCourseName, setVocabCourseName] = useState('');
+  const [vocabLecturers, setVocabLecturers] = useState('');
+  const [vocabTerms, setVocabTerms] = useState('');
+  const [savingVocab, setSavingVocab] = useState(false);
+  const [vocabMessage, setVocabMessage] = useState<string | null>(null);
+  const [vocabError, setVocabError] = useState<string | null>(null);
+
+  const loadVocabularies = useCallback(async () => {
+    try {
+      const list = await fetchCourseVocabularies();
+      setVocabularies(list);
+    } catch {
+      // Ignore if migration hasn't run yet
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadVocabularies();
+  }, [loadVocabularies]);
 
   useEffect(() => {
     if (!showLiveCostWarning) return;
@@ -74,6 +109,61 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
     }
   };
 
+  const splitVocabInput = (raw: string) =>
+    raw
+      .split(/[\n,;]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+
+  const handleSaveCourseVocabulary = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!user) return;
+    if (!vocabCourseName.trim()) {
+      setVocabError('Enter a course code or title (e.g., CSC 301).');
+      return;
+    }
+
+    setSavingVocab(true);
+    setVocabError(null);
+    setVocabMessage(null);
+    try {
+      const saved = await upsertCourseVocabulary({
+        userId: user.id,
+        courseName: vocabCourseName,
+        lecturerNames: splitVocabInput(vocabLecturers),
+        terms: splitVocabInput(vocabTerms),
+      });
+      setVocabularies((prev) => [saved, ...prev.filter((v) => v.id !== saved.id)]);
+      setVocabCourseName('');
+      setVocabLecturers('');
+      setVocabTerms('');
+      setVocabMessage(`Saved custom vocabulary for "${saved.course_name}".`);
+      setTimeout(() => setVocabMessage(null), 3500);
+    } catch (err) {
+      setVocabError(err instanceof Error ? err.message : 'Unable to save course vocabulary.');
+    } finally {
+      setSavingVocab(false);
+    }
+  };
+
+  const handleEditVocabulary = (item: CourseVocabulary) => {
+    setVocabCourseName(item.course_name);
+    setVocabLecturers(item.lecturer_names.join(', '));
+    setVocabTerms(item.terms.join(', '));
+    setVocabMessage(null);
+    setVocabError(null);
+  };
+
+  const handleDeleteVocabulary = async (id: string) => {
+    setVocabError(null);
+    try {
+      await deleteCourseVocabulary(id);
+      setVocabularies((prev) => prev.filter((v) => v.id !== id));
+    } catch (err) {
+      setVocabError(err instanceof Error ? err.message : 'Unable to delete course vocabulary.');
+    }
+  };
+
   return (
     <div className="space-y-8">
       <div className="border-b border-white/8 pb-6">
@@ -82,8 +172,49 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
           Settings
         </h1>
         <p className="mt-1.5 text-sm text-[#A1A1AA]">
-          Customise your transcription defaults, export format, and recording safeguards.
+          Customise your appearance, transcription defaults, export format, and recording safeguards.
         </p>
+      </div>
+
+      <div className="rounded-xl border border-white/8 bg-[#191923] p-6">
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+          <div>
+            <h2 className="font-display text-base font-semibold text-white">Appearance</h2>
+            <p className="mt-0.5 text-xs text-[#A1A1AA]">
+              Switch WHISPERX between crisp White Mode and Dark Mode across all pages.
+            </p>
+          </div>
+          <div
+            role="group"
+            aria-label="Theme mode"
+            className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#14141D] p-1 self-start sm:self-auto"
+          >
+            <button
+              type="button"
+              onClick={() => setTheme('light')}
+              className={`inline-flex items-center gap-2 rounded-md px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                theme === 'light'
+                  ? 'bg-[#FF2D55] text-white'
+                  : 'text-[#A1A1AA] hover:text-white'
+              }`}
+            >
+              <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>White Mode</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme('dark')}
+              className={`inline-flex items-center gap-2 rounded-md px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                theme === 'dark'
+                  ? 'bg-[#FF2D55] text-white'
+                  : 'text-[#A1A1AA] hover:text-white'
+              }`}
+            >
+              <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Dark Mode</span>
+            </button>
+          </div>
+        </div>
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-6">
@@ -233,6 +364,150 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
           </button>
         </div>
       </form>
+
+      <div className="rounded-xl border border-white/8 bg-[#191923] p-6 space-y-5">
+        <div className="flex items-start gap-3 border-b border-white/8 pb-4">
+          <BookMarked className="mt-0.5 h-4 w-4 shrink-0 text-[#FF2D55]" aria-hidden="true" />
+          <div>
+            <h2 className="font-display text-base font-semibold text-white">
+              Course Vocabularies (Nigerian English & Terminology)
+            </h2>
+            <p className="mt-0.5 text-xs text-[#A1A1AA]">
+              Save lecturer names, course codes, scientific terms, and Nigerian expressions per
+              course. Saved terms are automatically sent to Deepgram Nova-3 and Gemini proofreading.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleSaveCourseVocabulary} className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="settings-vocab-course" className="block text-xs font-medium text-white">
+                Course Title or Code
+              </label>
+              <input
+                id="settings-vocab-course"
+                type="text"
+                value={vocabCourseName}
+                onChange={(e) => setVocabCourseName(e.target.value)}
+                placeholder="e.g., CSC 301 — Operating Systems"
+                className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#14141D] px-3.5 py-2 text-xs text-white placeholder-[#A1A1AA]/50 focus:border-[#FF2D55] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="settings-vocab-lecturers"
+                className="block text-xs font-medium text-white"
+              >
+                Lecturer Names
+              </label>
+              <input
+                id="settings-vocab-lecturers"
+                type="text"
+                value={vocabLecturers}
+                onChange={(e) => setVocabLecturers(e.target.value)}
+                placeholder="e.g., Dr. Adebayo, Prof. Nwosu"
+                className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#14141D] px-3.5 py-2 text-xs text-white placeholder-[#A1A1AA]/50 focus:border-[#FF2D55] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="settings-vocab-terms" className="block text-xs font-medium text-white">
+              Technical Terms, Abbreviations & Local Expressions
+            </label>
+            <textarea
+              id="settings-vocab-terms"
+              rows={2}
+              value={vocabTerms}
+              onChange={(e) => setVocabTerms(e.target.value)}
+              placeholder="e.g., semaphore, deadlock, carry-over, handout, screening, NYSC"
+              className="mt-1.5 w-full resize-y rounded-lg border border-white/10 bg-[#14141D] px-3.5 py-2 text-xs text-white placeholder-[#A1A1AA]/50 focus:border-[#FF2D55] focus:outline-none"
+            />
+          </div>
+
+          {vocabMessage && (
+            <div
+              role="status"
+              className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{vocabMessage}</span>
+            </div>
+          )}
+
+          {vocabError && (
+            <div
+              role="alert"
+              className="flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200"
+            >
+              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-400" aria-hidden="true" />
+              <span>{vocabError}</span>
+            </div>
+          )}
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={savingVocab}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#FF2D55] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E02448] transition-colors cursor-pointer disabled:opacity-60"
+            >
+              {savingVocab ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{savingVocab ? 'Saving...' : 'Save Course Vocabulary'}</span>
+            </button>
+          </div>
+        </form>
+
+        {vocabularies.length > 0 && (
+          <div className="space-y-2 border-t border-white/8 pt-4">
+            <p className="text-xs font-medium text-[#A1A1AA]">
+              Saved Courses ({vocabularies.length})
+            </p>
+            <div className="divide-y divide-white/8 rounded-lg border border-white/8 bg-[#14141D]">
+              {vocabularies.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex flex-col justify-between gap-3 px-4 py-3 text-xs sm:flex-row sm:items-center"
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold text-white">{item.course_name}</p>
+                    <p className="mt-0.5 truncate text-[11px] text-[#A1A1AA]">
+                      {item.lecturer_names.length > 0
+                        ? `Lecturers: ${item.lecturer_names.join(', ')} · `
+                        : ''}
+                      {item.terms.length} term{item.terms.length === 1 ? '' : 's'}
+                      {item.terms.length > 0 ? `: ${item.terms.slice(0, 6).join(', ')}` : ''}
+                      {item.terms.length > 6 ? '...' : ''}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleEditVocabulary(item)}
+                      className="rounded-md border border-white/10 bg-[#191923] px-2.5 py-1 text-[11px] font-medium text-white hover:border-white/25 cursor-pointer"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteVocabulary(item.id)}
+                      aria-label={`Delete vocabulary for ${item.course_name}`}
+                      className="rounded-md border border-white/10 bg-[#191923] p-1.5 text-[#A1A1AA] hover:text-red-400 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
 
       <div className="rounded-xl border border-white/8 bg-[#191923] p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">

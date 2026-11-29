@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { ThemeToggle } from '../ui/ThemeToggle';
 import type { AppRoute } from '../../types/whisperx';
 
 interface WorkspaceShellProps {
@@ -205,7 +206,9 @@ export function WorkspaceShell({ currentRoute, onNavigate, children }: Workspace
             </nav>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <ThemeToggle compact className="sm:hidden" />
+            <ThemeToggle className="hidden sm:inline-flex" />
             <button
               type="button"
               onClick={() => handleSelect('record')}

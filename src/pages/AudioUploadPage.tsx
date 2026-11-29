@@ -1,5 +1,6 @@
 import { AlertCircle, CheckCircle2, FileAudio, Loader2, Upload } from 'lucide-react';
 import { useRef, useState, type ChangeEvent } from 'react';
+import { CustomVocabularyPanel } from '../components/vocabulary/CustomVocabularyPanel';
 import { AI_CONFIG } from '../config/whisperx';
 import { useAuth } from '../context/AuthContext';
 import { saveRecordingAndTranscribe, type TranscriptionProgress } from '../services/whisperxApi';
@@ -21,6 +22,7 @@ export function AudioUploadPage({
   const [file, setFile] = useState<File | null>(null);
   const [title, setTitle] = useState('');
   const [courseName, setCourseName] = useState('');
+  const [customKeyterms, setCustomKeyterms] = useState<string[]>([]);
   const [isSupportedExtension, setIsSupportedExtension] = useState(true);
 
   const [transcribing, setTranscribing] = useState(false);
@@ -74,6 +76,7 @@ export function AudioUploadPage({
         userId: user.id,
         title: title.trim() || file.name,
         courseName,
+        keyterms: customKeyterms,
         audioBlob: file,
         durationSeconds: 0,
         sourceType: 'upload',
@@ -149,6 +152,14 @@ export function AudioUploadPage({
             />
           </div>
         </div>
+
+        <CustomVocabularyPanel
+          userId={user?.id}
+          courseName={courseName}
+          onCourseNameChange={setCourseName}
+          onKeytermsChange={setCustomKeyterms}
+          disabled={transcribing}
+        />
 
         <label
           htmlFor="audio-file-input"

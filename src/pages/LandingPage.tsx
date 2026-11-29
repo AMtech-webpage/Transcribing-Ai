@@ -152,9 +152,9 @@ export function LandingPage({ isAuthenticated, onNavigate }: LandingPageProps) {
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#09090F]/80 via-[#09090F]/15 to-transparent"
                 />
-                <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-4 p-5 text-xs text-white/90">
+                <div className="preserve-dark absolute inset-x-0 bottom-0 flex items-center justify-between gap-4 p-5 text-xs text-white/90">
                   <span className="font-medium">Built for students, lecturers, and researchers</span>
-                  <span className="text-[#A1A1AA]">Distraction-free dark studio</span>
+                  <span className="text-[#A1A1AA]">Distraction-free focus studio</span>
                 </div>
               </div>
             </motion.div>

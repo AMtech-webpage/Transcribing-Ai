@@ -80,3 +80,145 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: #3A3A4F;
 }
+
+/* ============================================================================
+   WHITE (LIGHT) MODE OVERRIDES
+   ============================================================================ */
+html.light {
+  color-scheme: light;
+  background-color: #ffffff;
+  color: #0f111a;
+}
+
+html.light body {
+  background-color: #ffffff;
+  color: #0f111a;
+}
+
+html.light .glass-surface {
+  background-color: rgba(255, 255, 255, 0.88);
+}
+
+/* Surfaces */
+html.light .bg-\[\#09090F\] {
+  background-color: #ffffff;
+}
+
+html.light .bg-\[\#09090F\]\/85 {
+  background-color: rgba(255, 255, 255, 0.88);
+}
+
+html.light .bg-\[\#14141D\] {
+  background-color: #f4f5f8;
+}
+
+html.light .bg-\[\#14141D\]\/40 {
+  background-color: rgba(244, 245, 248, 0.72);
+}
+
+html.light .bg-\[\#191923\] {
+  background-color: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 17, 26, 0.04);
+}
+
+html.light .hover\:bg-\[\#191923\]:hover,
+html.light .hover\:bg-\[\#191923\]\/60:hover {
+  background-color: #eceef4;
+}
+
+html.light .bg-white\/20 {
+  background-color: rgba(15, 17, 26, 0.16);
+}
+
+html.light .hover\:bg-white\/10:hover {
+  background-color: rgba(15, 17, 26, 0.08);
+}
+
+/* Primary & Secondary Typography */
+html.light .text-white,
+html.light .text-white\/90,
+html.light .hover\:text-white:hover {
+  color: #0f111a;
+}
+
+/* Keep crisp white text inside solid #FF2D55 accent buttons and photo overlays */
+html.light .bg-\[\#FF2D55\].text-white,
+html.light .bg-\[\#FF2D55\] .text-white,
+html.light .preserve-dark,
+html.light .preserve-dark .text-white,
+html.light .preserve-dark .text-white\/90 {
+  color: #ffffff;
+}
+
+html.light .preserve-dark .text-\[\#A1A1AA\] {
+  color: rgba(255, 255, 255, 0.78);
+}
+
+html.light .text-\[\#A1A1AA\],
+html.light .text-\[\#A1A1AA\]\/90 {
+  color: #52525b;
+}
+
+html.light .text-\[\#A1A1AA\]\/50,
+html.light .placeholder-\[\#A1A1AA\]\/50::placeholder {
+  color: #71717a;
+}
+
+/* Semantic Status Contrast on White Surfaces */
+html.light .text-emerald-200,
+html.light .text-emerald-300,
+html.light .text-emerald-400 {
+  color: #047857;
+}
+
+html.light .text-amber-200,
+html.light .text-amber-200\/80,
+html.light .text-amber-400 {
+  color: #b45309;
+}
+
+html.light .text-red-200,
+html.light .text-red-300,
+html.light .text-red-400 {
+  color: #b91c1c;
+}
+
+html.light .text-\[\#FFB3C1\] {
+  color: #be123c;
+}
+
+/* Borders */
+html.light .border-white\/6,
+html.light .border-white\/8 {
+  border-color: rgba(15, 17, 26, 0.09);
+}
+
+html.light .border-white\/10,
+html.light .border-white\/12,
+html.light .border-white\/15 {
+  border-color: rgba(15, 17, 26, 0.14);
+}
+
+html.light .hover\:border-white\/15:hover,
+html.light .hover\:border-white\/25:hover {
+  border-color: rgba(15, 17, 26, 0.28);
+}
+
+/* ResilientImage fallback surface in white mode */
+html.light .resilient-fallback {
+  background-image: linear-gradient(to bottom right, #f4f5f8, #ffffff, #e9ecf2);
+}
+
+/* Custom light scrollbar */
+html.light ::-webkit-scrollbar-track {
+  background: #f4f5f8;
+}
+
+html.light ::-webkit-scrollbar-thumb {
+  background: #d4d4d8;
+}
+
+html.light ::-webkit-scrollbar-thumb:hover {
+  background: #a1a1aa;
+}
+

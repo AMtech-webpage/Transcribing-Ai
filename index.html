@@ -21,8 +21,19 @@
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('whisperx-theme');
+          var mode = saved === 'light' ? 'light' : 'dark';
+          document.documentElement.classList.remove('light', 'dark');
+          document.documentElement.classList.add(mode);
+          document.documentElement.style.colorScheme = mode;
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-[#09090F] text-white antialiased selection:bg-[#FF2D55]/30 selection:text-white">
+  <body class="antialiased selection:bg-[#FF2D55]/25">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

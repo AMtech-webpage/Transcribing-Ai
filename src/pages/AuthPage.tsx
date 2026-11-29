@@ -1,5 +1,6 @@
 import { AlertCircle, ArrowLeft, CheckCircle2, Loader2, Lock, Mail, RefreshCw, User } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
+import { ThemeToggle } from '../components/ui/ThemeToggle';
 import { useAuth } from '../context/AuthContext';
 import type { AppRoute } from '../types/whisperx';
 
@@ -224,14 +225,17 @@ export function AuthPage({ mode, redirectReason, onNavigate }: AuthPageProps) {
           WHISPERX
         </button>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('landing')}
-          className="inline-flex items-center gap-2 text-sm font-medium text-[#A1A1AA] hover:text-white transition-colors cursor-pointer"
-        >
-          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-          <span>Back to Home</span>
-        </button>
+        <div className="flex items-center gap-3">
+          <ThemeToggle compact />
+          <button
+            type="button"
+            onClick={() => onNavigate('landing')}
+            className="inline-flex items-center gap-2 text-sm font-medium text-[#A1A1AA] hover:text-white transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            <span>Back to Home</span>
+          </button>
+        </div>
       </div>
 
       <div className="mx-auto my-12 w-full max-w-[440px]">

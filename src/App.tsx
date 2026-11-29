@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { WorkspaceShell } from './components/layout/WorkspaceShell';
 import { DEFAULT_SETTINGS } from './config/whisperx';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { ThemeProvider } from './context/ThemeContext';
 import { AudioUploadPage } from './pages/AudioUploadPage';
 import { AuthPage } from './pages/AuthPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -189,8 +190,10 @@ function WhisperXRouter() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <WhisperXRouter />
-    </AuthProvider>
+    <ThemeProvider>
+      <AuthProvider>
+        <WhisperXRouter />
+      </AuthProvider>
+    </ThemeProvider>
   );
 }

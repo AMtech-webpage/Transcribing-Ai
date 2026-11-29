@@ -180,6 +180,44 @@ interface DeepgramResponse {
   };
 }
 
+const LOW_CONFIDENCE_THRESHOLD = 0.78;
+
+interface FormattedWordTiming {
+  word: string;
+  start: number;
+  end: number;
+  confidence?: number;
+  speaker?: number;
+}
+
+function sanitizeKeyterms(rawTerms: unknown): string[] {
+  if (!Array.isArray(rawTerms)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  let approxTokens = 0;
+
+  for (const item of rawTerms) {
+    if (typeof item !== 'string') continue;
+    // Strip legacy weight syntax (:0.5) and collapse whitespace
+    const cleaned = item.replace(/:[0-9.]+$/, '').replace(/\s+/g, ' ').trim();
+    if (!cleaned || cleaned.length > 80) continue;
+
+    const dedupeKey = cleaned.toLowerCase();
+    if (seen.has(dedupeKey)) continue;
+
+    const estimatedTokens = Math.max(1, cleaned.split(' ').length + 1);
+    if (result.length >= 100 || approxTokens + estimatedTokens > 450) {
+      break;
+    }
+
+    seen.add(dedupeKey);
+    result.push(cleaned);
+    approxTokens += estimatedTokens;
+  }
+
+  return result;
+}
+
 function formatTranscriptFromDeepgram(
   data: DeepgramResponse,
   timeOffsetSeconds = 0
@@ -189,24 +227,28 @@ function formatTranscriptFromDeepgram(
   durationSeconds: number;
   confidence: number | null;
   requestId: string | null;
-  words: Array<{
-    word: string;
-    start: number;
-    end: number;
-    confidence?: number;
-    speaker?: number;
-  }>;
+  words: FormattedWordTiming[];
   paragraphs: Array<{
     speaker: string | null;
     startSeconds: number;
     endSeconds: number;
     text: string;
+    words: FormattedWordTiming[];
+    hasLowConfidence: boolean;
   }>;
 } {
   const channel = data.results?.channels?.[0];
   const alt = channel?.alternatives?.[0];
   const rawParagraphs = alt?.paragraphs?.paragraphs ?? [];
   const rawWords = alt?.words ?? [];
+
+  const words: FormattedWordTiming[] = rawWords.map((w) => ({
+    word: w.punctuated_word || w.word,
+    start: Number((w.start + timeOffsetSeconds).toFixed(3)),
+    end: Number((w.end + timeOffsetSeconds).toFixed(3)),
+    ...(typeof w.confidence === 'number' ? { confidence: Number(w.confidence.toFixed(3)) } : {}),
+    ...(typeof w.speaker === 'number' ? { speaker: w.speaker } : {}),
+  }));
 
   const uniqueSpeakers = new Set<number>();
   for (const p of rawParagraphs) {
@@ -224,6 +266,8 @@ function formatTranscriptFromDeepgram(
     startSeconds: number;
     endSeconds: number;
     text: string;
+    words: FormattedWordTiming[];
+    hasLowConfidence: boolean;
   }> = [];
 
   if (rawParagraphs.length > 0) {
@@ -247,11 +291,22 @@ function formatTranscriptFromDeepgram(
         lastSpeaker = speakerNum;
       }
 
+      const startSec = Number((para.start + timeOffsetSeconds).toFixed(2));
+      const endSec = Number((para.end + timeOffsetSeconds).toFixed(2));
+      const paraWords = words.filter(
+        (w) => w.start >= startSec - 0.05 && w.end <= endSec + 0.05
+      );
+      const hasLowConfidence = paraWords.some(
+        (w) => typeof w.confidence === 'number' && w.confidence < LOW_CONFIDENCE_THRESHOLD
+      );
+
       formattedParagraphs.push({
         speaker: speakerLabel,
-        startSeconds: Number((para.start + timeOffsetSeconds).toFixed(2)),
-        endSeconds: Number((para.end + timeOffsetSeconds).toFixed(2)),
+        startSeconds: startSec,
+        endSeconds: endSec,
         text: blockText,
+        words: paraWords,
+        hasLowConfidence,
       });
     }
   }
@@ -260,14 +315,6 @@ function formatTranscriptFromDeepgram(
     formattedParagraphs.length > 0
       ? formattedParagraphs.map((p) => p.text).join('\n\n').trim()
       : (alt?.paragraphs?.transcript || alt?.transcript || '').trim();
-
-  const words = rawWords.map((w) => ({
-    word: w.punctuated_word || w.word,
-    start: Number((w.start + timeOffsetSeconds).toFixed(3)),
-    end: Number((w.end + timeOffsetSeconds).toFixed(3)),
-    ...(typeof w.confidence === 'number' ? { confidence: Number(w.confidence.toFixed(3)) } : {}),
-    ...(typeof w.speaker === 'number' ? { speaker: w.speaker } : {}),
-  }));
 
   return {
     text: combinedText,
@@ -284,6 +331,7 @@ async function callDeepgramPrerecorded(options: {
   apiKey: string;
   model: string;
   language: string;
+  keyterms?: string[];
   audioUrl?: string;
   audioBytes?: Uint8Array;
   mimeType?: string;
@@ -301,6 +349,10 @@ async function callDeepgramPrerecorded(options: {
     params.set('language', options.language);
   } else {
     params.set('detect_language', 'true');
+  }
+
+  for (const term of options.keyterms ?? []) {
+    params.append('keyterm', term);
   }
 
   const endpoint = `https://api.deepgram.com/v1/listen?${params.toString()}`;
@@ -375,7 +427,9 @@ interface TranscribeRequest {
   recordingId?: string;
   transcriptId?: string | null;
   title?: string;
+  courseName?: string;
   language?: string;
+  keyterms?: string[];
   segmentIndex?: number;
   startSeconds?: number;
   endSeconds?: number;
@@ -410,7 +464,9 @@ Deno.serve(async (req: Request) => {
     recordingId,
     transcriptId,
     title = 'Untitled Lecture',
+    courseName,
     language = 'auto',
+    keyterms: rawKeyterms = [],
     segmentIndex = 0,
     startSeconds = 0,
     storagePath,
@@ -501,10 +557,34 @@ Deno.serve(async (req: Request) => {
       };
     }
 
+    // Merge request keyterms with any saved course vocabulary for this user
+    const mergedTermsInput: unknown[] = Array.isArray(rawKeyterms) ? [...rawKeyterms] : [];
+    const normalizedCourseKey = courseName?.trim().toLowerCase() ?? '';
+    if (normalizedCourseKey) {
+      const { data: courseVocab } = await auth.supabase
+        .from('course_vocabularies')
+        .select('course_name, lecturer_names, terms')
+        .eq('user_id', auth.user.id)
+        .eq('course_name_key', normalizedCourseKey)
+        .maybeSingle();
+
+      if (courseVocab) {
+        if (courseVocab.course_name) mergedTermsInput.push(courseVocab.course_name);
+        if (Array.isArray(courseVocab.lecturer_names)) {
+          mergedTermsInput.push(...courseVocab.lecturer_names);
+        }
+        if (Array.isArray(courseVocab.terms)) {
+          mergedTermsInput.push(...courseVocab.terms);
+        }
+      }
+    }
+    const sanitizedKeyterms = sanitizeKeyterms(mergedTermsInput);
+
     const dgRaw = await callDeepgramPrerecorded({
       apiKey: config.apiKey,
       model: config.model,
       language,
+      keyterms: sanitizedKeyterms,
       ...deepgramPayload,
     });
 
@@ -567,7 +647,7 @@ Deno.serve(async (req: Request) => {
       }
 
       if (activeTranscriptId) {
-        // Persist speaker-labeled paragraph segments when Deepgram returns full-recording paragraphs
+        // Persist speaker-labeled paragraph segments with word-level confidence & timings
         if (storagePath && formatted.paragraphs.length > 0) {
           const segmentRows = formatted.paragraphs.map((p, idx) => ({
             transcript_id: activeTranscriptId,
@@ -578,6 +658,8 @@ Deno.serve(async (req: Request) => {
             end_seconds: p.endSeconds,
             speaker_label: p.speaker,
             original_text: p.text,
+            confidence_flag: p.hasLowConfidence ? 'uncertain' : 'high',
+            word_timings: p.words,
             processing_status: 'completed',
           }));
 
@@ -595,6 +677,9 @@ Deno.serve(async (req: Request) => {
           }
         } else {
           const fallbackSpeaker = formatted.paragraphs[0]?.speaker ?? null;
+          const hasLowConfidence = formatted.words.some(
+            (w) => typeof w.confidence === 'number' && w.confidence < LOW_CONFIDENCE_THRESHOLD
+          );
           const { error: segError } = await auth.supabase.from('transcript_segments').upsert(
             {
               transcript_id: activeTranscriptId,
@@ -607,6 +692,8 @@ Deno.serve(async (req: Request) => {
                 : startSeconds,
               speaker_label: fallbackSpeaker,
               original_text: formatted.text,
+              confidence_flag: hasLowConfidence ? 'uncertain' : 'high',
+              word_timings: formatted.words,
               processing_status: 'completed',
             },
             { onConflict: 'recording_id,segment_index' }
@@ -624,6 +711,10 @@ Deno.serve(async (req: Request) => {
       }
     }
 
+    const lowConfidenceWordsCount = formatted.words.filter(
+      (w) => typeof w.confidence === 'number' && w.confidence < LOW_CONFIDENCE_THRESHOLD
+    ).length;
+
     return jsonResponse({
       transcriptId: activeTranscriptId,
       segmentIndex,
@@ -636,6 +727,8 @@ Deno.serve(async (req: Request) => {
       requestId: formatted.requestId,
       words: formatted.words,
       paragraphsCount: formatted.paragraphs.length,
+      lowConfidenceWordsCount,
+      keytermsAppliedCount: sanitizedKeyterms.length,
     });
   } catch (err) {
     if (err instanceof DeepgramApiError) {

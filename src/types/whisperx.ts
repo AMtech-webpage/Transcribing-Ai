@@ -58,6 +58,14 @@ export interface Recording {
   updated_at: string;
 }
 
+export interface WordTiming {
+  word: string;
+  start: number;
+  end: number;
+  confidence?: number;
+  speaker?: number;
+}
+
 export interface TranscriptSegment {
   id: string;
   transcript_id: string;
@@ -72,6 +80,23 @@ export interface TranscriptSegment {
   correction_status: 'pending' | 'accepted' | 'rejected' | 'edited';
   processing_status: SegmentProcessingStatus;
   error_message?: string | null;
+  word_timings?: WordTiming[];
+}
+
+export interface UncertainCorrectionSpan {
+  original: string;
+  suggested: string;
+  reason: string;
+}
+
+export interface CourseVocabulary {
+  id: string;
+  user_id: string;
+  course_name: string;
+  lecturer_names: string[];
+  terms: string[];
+  created_at: string;
+  updated_at: string;
 }
 
 export interface Transcript {
@@ -86,6 +111,7 @@ export interface Transcript {
   corrected_text?: string | null;
   word_count: number;
   is_corrected: boolean;
+  uncertain_spans?: UncertainCorrectionSpan[];
   created_at: string;
   updated_at: string;
 }

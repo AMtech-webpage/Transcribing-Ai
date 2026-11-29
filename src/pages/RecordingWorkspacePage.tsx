@@ -15,6 +15,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { CustomVocabularyPanel } from '../components/vocabulary/CustomVocabularyPanel';
 import { useAuth } from '../context/AuthContext';
 import { downsampleBufferTo16kHz, encodeWavFromFloat32 } from '../lib/audioChunker';
 import {
@@ -48,6 +49,7 @@ interface AudioDeviceItem {
 interface LiveTranscriptEntry {
   id: string;
   timestampLabel: string;
+  startSeconds: number;
   text: string;
 }
 
@@ -104,6 +106,7 @@ export function RecordingWorkspacePage({
 
   const [lectureTitle, setLectureTitle] = useState('');
   const [courseName, setCourseName] = useState('');
+  const [customKeyterms, setCustomKeyterms] = useState<string[]>([]);
   const [status, setStatus] = useState<RecordingStatus>('idle');
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [devices, setDevices] = useState<AudioDeviceItem[]>([]);
@@ -160,6 +163,7 @@ export function RecordingWorkspacePage({
   const userIdRef = useRef<string | null>(user?.id ?? null);
   const lectureTitleRef = useRef<string>('');
   const courseNameRef = useRef<string>('');
+  const customKeytermsRef = useRef<string[]>([]);
   const languageRef = useRef<string>(settings.defaultLanguage);
 
   // Live VAD & sequential transcription queue refs
@@ -215,6 +219,10 @@ export function RecordingWorkspacePage({
   useEffect(() => {
     courseNameRef.current = courseName;
   }, [courseName]);
+
+  useEffect(() => {
+    customKeytermsRef.current = customKeyterms;
+  }, [customKeyterms]);
 
   useEffect(() => {
     languageRef.current = settings.defaultLanguage;
@@ -351,6 +359,8 @@ export function RecordingWorkspacePage({
               recordingId: liveRecordingIdRef.current,
               transcriptId: liveTranscriptIdRef.current,
               title: lectureTitleRef.current || `Live Lecture ${new Date().toLocaleDateString()}`,
+              courseName: courseNameRef.current,
+              keyterms: customKeytermsRef.current,
               language: languageRef.current,
               segmentIndex: segIdx,
               startSeconds: Number(startSec.toFixed(2)),
@@ -371,6 +381,7 @@ export function RecordingWorkspacePage({
                 {
                   id: `${segIdx}-${Date.now()}`,
                   timestampLabel: formatClock(startSec),
+                  startSeconds: Number(startSec.toFixed(2)),
                   text: res.text,
                 },
               ]);
@@ -796,6 +807,7 @@ export function RecordingWorkspacePage({
               transcriptId: liveTranscriptIdRef.current,
               title: finalTitle,
               courseName,
+              keyterms: customKeyterms,
               audioBlob: recordedBlob,
               durationSeconds: durationSecs,
               language: settings.defaultLanguage,
@@ -810,6 +822,7 @@ export function RecordingWorkspacePage({
               userId: user.id,
               title: finalTitle,
               courseName,
+              keyterms: customKeyterms,
               audioBlob: recordedBlob,
               durationSeconds: durationSecs,
               sourceType: 'microphone',
@@ -860,6 +873,18 @@ export function RecordingWorkspacePage({
       audio.pause();
     }
   }, [recordedAudioUrl]);
+
+  const handleSeekLiveTimestamp = useCallback(
+    (seconds: number) => {
+      const audio = audioPlayerRef.current;
+      if (!audio || !recordedAudioUrl) return;
+      audio.currentTime = Math.max(0, seconds);
+      void audio.play().catch(() => {
+        setErrorMessage('Unable to play back the recorded audio in this browser.');
+      });
+    },
+    [recordedAudioUrl]
+  );
 
   const shortcutHandlersRef = useRef({
     startRecording: handleStartRecording,
@@ -1046,6 +1071,16 @@ export function RecordingWorkspacePage({
               className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#14141D] px-3.5 py-2.5 text-sm text-white placeholder-[#A1A1AA]/50 focus:border-[#FF2D55] focus:outline-none disabled:opacity-60"
             />
           </div>
+        </div>
+
+        <div className="pt-5">
+          <CustomVocabularyPanel
+            userId={user?.id}
+            courseName={courseName}
+            onCourseNameChange={setCourseName}
+            onKeytermsChange={setCustomKeyterms}
+            disabled={transcribing}
+          />
         </div>
 
         <div className="py-10 text-center">
@@ -1311,9 +1346,21 @@ export function RecordingWorkspacePage({
               ) : (
                 liveEntries.map((entry) => (
                   <div key={entry.id} className="flex items-start gap-3">
-                    <span className="mt-0.5 shrink-0 font-mono text-[11px] tabular-nums text-[#FF2D55]">
-                      [{entry.timestampLabel}]
-                    </span>
+                    {recordedAudioUrl && !isRecordingOrPaused ? (
+                      <button
+                        type="button"
+                        onClick={() => handleSeekLiveTimestamp(entry.startSeconds)}
+                        title={`Seek playback to ${entry.timestampLabel}`}
+                        className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded border border-white/10 bg-[#191923] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[#FF2D55] hover:border-[#FF2D55]/60 cursor-pointer"
+                      >
+                        <Play className="h-2.5 w-2.5" aria-hidden="true" />
+                        <span>[{entry.timestampLabel}]</span>
+                      </button>
+                    ) : (
+                      <span className="mt-0.5 shrink-0 font-mono text-[11px] tabular-nums text-[#FF2D55]">
+                        [{entry.timestampLabel}]
+                      </span>
+                    )}
                     <p className="text-white/90">{entry.text}</p>
                   </div>
                 ))

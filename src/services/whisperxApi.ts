@@ -2,6 +2,7 @@ import { blobToBase64, prepareAudioSegmentsForTranscription } from '../lib/audio
 import { getSupabaseClient } from '../lib/supabase';
 import type {
   AISummary,
+  CourseVocabulary,
   Recording,
   StudyNote,
   Transcript,
@@ -127,12 +128,161 @@ export async function fetchTranscriptSegments(
   return (data as TranscriptSegment[]) ?? [];
 }
 
+export async function fetchCourseVocabularies(): Promise<CourseVocabulary[]> {
+  const client = getSupabaseClient();
+  const { data, error } = await client
+    .from('course_vocabularies')
+    .select('*')
+    .order('updated_at', { ascending: false });
+
+  if (error) {
+    // Gracefully fall back if migration 0002 hasn't been executed yet
+    if (error.code === '42P01' || error.message.toLowerCase().includes('course_vocabularies')) {
+      return [];
+    }
+    throw new Error(error.message);
+  }
+  return (data as CourseVocabulary[]) ?? [];
+}
+
+function cleanUniqueTerms(items: string[]): string[] {
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const item of items) {
+    const trimmed = item.trim().replace(/\s+/g, ' ');
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(trimmed);
+  }
+  return cleaned;
+}
+
+export async function upsertCourseVocabulary(params: {
+  userId: string;
+  courseName: string;
+  lecturerNames: string[];
+  terms: string[];
+}): Promise<CourseVocabulary> {
+  const client = getSupabaseClient();
+  const cleanCourse = params.courseName.trim();
+  if (!cleanCourse) {
+    throw new Error('Course name is required to save custom vocabulary.');
+  }
+
+  const lecturerNames = cleanUniqueTerms(params.lecturerNames);
+  const terms = cleanUniqueTerms(params.terms);
+  const courseKey = cleanCourse.toLowerCase();
+
+  const { data: existing, error: lookupError } = await client
+    .from('course_vocabularies')
+    .select('id')
+    .eq('user_id', params.userId)
+    .eq('course_name_key', courseKey)
+    .maybeSingle();
+
+  if (lookupError) {
+    throw new Error(
+      lookupError.code === '42P01'
+        ? 'The course_vocabularies table is missing. Run migration 0002_vocabulary_and_review.sql in Supabase first.'
+        : lookupError.message
+    );
+  }
+
+  if (existing?.id) {
+    const { data, error } = await client
+      .from('course_vocabularies')
+      .update({
+        course_name: cleanCourse,
+        lecturer_names: lecturerNames,
+        terms,
+      })
+      .eq('id', existing.id)
+      .select('*')
+      .single();
+
+    if (error || !data) {
+      throw new Error(error?.message ?? 'Failed to update course vocabulary.');
+    }
+    return data as CourseVocabulary;
+  }
+
+  const { data, error } = await client
+    .from('course_vocabularies')
+    .insert({
+      user_id: params.userId,
+      course_name: cleanCourse,
+      lecturer_names: lecturerNames,
+      terms,
+    })
+    .select('*')
+    .single();
+
+  if (error || !data) {
+    throw new Error(error?.message ?? 'Failed to save course vocabulary.');
+  }
+  return data as CourseVocabulary;
+}
+
+export async function deleteCourseVocabulary(id: string): Promise<void> {
+  const client = getSupabaseClient();
+  const { error } = await client.from('course_vocabularies').delete().eq('id', id);
+  if (error) throw new Error(error.message);
+}
+
+export async function getRecordingAudioSignedUrl(storagePath: string): Promise<string> {
+  const client = getSupabaseClient();
+  const { data, error } = await client.storage
+    .from('lecture-audio')
+    .createSignedUrl(storagePath, 3600);
+
+  if (error || !data?.signedUrl) {
+    throw new Error(error?.message ?? 'Unable to generate audio playback link.');
+  }
+  return data.signedUrl;
+}
+
+async function resolveVocabularyTerms(
+  userId: string,
+  courseName?: string,
+  inlineTerms?: string[]
+): Promise<string[]> {
+  const combined: string[] = [...(inlineTerms ?? [])];
+  const cleanCourse = courseName?.trim();
+  if (cleanCourse) {
+    combined.push(cleanCourse);
+    try {
+      const client = getSupabaseClient();
+      const { data } = await client
+        .from('course_vocabularies')
+        .select('course_name, lecturer_names, terms')
+        .eq('user_id', userId)
+        .eq('course_name_key', cleanCourse.toLowerCase())
+        .maybeSingle();
+
+      if (data) {
+        if (Array.isArray(data.lecturer_names)) {
+          combined.push(...(data.lecturer_names as string[]));
+        }
+        if (Array.isArray(data.terms)) {
+          combined.push(...(data.terms as string[]));
+        }
+      }
+    } catch {
+      // Ignore if course_vocabularies table is not yet migrated
+    }
+  }
+  return cleanUniqueTerms(combined).slice(0, 100);
+}
+
 const inFlightTranscriptions = new Set<string>();
 
 export async function saveRecordingAndTranscribe(params: {
   userId: string;
   title: string;
   courseName?: string;
+  keyterms?: string[];
   audioBlob: Blob;
   durationSeconds: number;
   sourceType: 'microphone' | 'upload';
@@ -212,7 +362,15 @@ export async function saveRecordingAndTranscribe(params: {
       detectedLanguage?: string | null;
       durationSeconds?: number;
       paragraphsCount?: number;
+      words?: Array<{ word: string; confidence?: number }>;
     }
+
+    const resolvedKeyterms = await resolveVocabularyTerms(
+      params.userId,
+      params.courseName,
+      params.keyterms
+    );
+    const lowConfidenceWordSet = new Set<string>();
 
     let transcriptId: string | null = null;
     let modelUsed = 'nova-3';
@@ -232,6 +390,8 @@ export async function saveRecordingAndTranscribe(params: {
         await invokeEdgeFunction<DeepgramTranscriptionResponse>('transcribe-audio', {
         recordingId: recording.id,
         title: cleanTitle,
+        courseName: params.courseName?.trim() || undefined,
+        keyterms: resolvedKeyterms.length > 0 ? resolvedKeyterms : undefined,
         language: params.language,
         storagePath: uploadedStoragePath,
       });
@@ -239,6 +399,13 @@ export async function saveRecordingAndTranscribe(params: {
       transcriptId = res.transcriptId;
       modelUsed = res.modelUsed || 'nova-3';
       detectedLanguage = res.detectedLanguage ?? null;
+      if (Array.isArray(res.words)) {
+        for (const w of res.words) {
+          if (typeof w.confidence === 'number' && w.confidence < 0.78 && w.word) {
+            lowConfidenceWordSet.add(w.word);
+          }
+        }
+      }
       if (res.text && !res.noSpeechDetected) {
         combinedRawText = res.text.trim();
       }
@@ -287,6 +454,8 @@ export async function saveRecordingAndTranscribe(params: {
           recordingId: recording.id,
           transcriptId,
           title: cleanTitle,
+          courseName: params.courseName?.trim() || undefined,
+          keyterms: resolvedKeyterms.length > 0 ? resolvedKeyterms : undefined,
           language: params.language,
           segmentIndex: seg.segmentIndex,
           startSeconds: seg.startSeconds,
@@ -301,6 +470,13 @@ export async function saveRecordingAndTranscribe(params: {
         modelUsed = res.modelUsed || 'nova-3';
         if (res.detectedLanguage && !detectedLanguage) {
           detectedLanguage = res.detectedLanguage;
+        }
+        if (Array.isArray(res.words)) {
+          for (const w of res.words) {
+            if (typeof w.confidence === 'number' && w.confidence < 0.78 && w.word) {
+              lowConfidenceWordSet.add(w.word);
+            }
+          }
         }
         if (res.text && !res.noSpeechDetected) {
           segmentTexts.push(res.text.trim());
@@ -367,12 +543,19 @@ export async function saveRecordingAndTranscribe(params: {
         const correction = await correctTranscriptWithGemini({
           transcriptId: finalTranscript.id,
           transcriptText: combinedRawText,
+          courseName: params.courseName?.trim() || undefined,
+          customVocabulary: resolvedKeyterms.length > 0 ? resolvedKeyterms : undefined,
+          lowConfidenceWords:
+            lowConfidenceWordSet.size > 0
+              ? Array.from(lowConfidenceWordSet).slice(0, 60)
+              : undefined,
         });
         finalTranscript = {
           ...finalTranscript,
           corrected_text: correction.correctedText,
           intelligence_model: correction.modelUsed,
           is_corrected: true,
+          uncertain_spans: correction.uncertainSpans ?? [],
         };
       } catch {
         // Keep raw transcript if automatic correction hits a transient error
@@ -442,6 +625,8 @@ export async function transcribeLiveWavChunk(params: {
   recordingId: string;
   transcriptId: string | null;
   title: string;
+  courseName?: string;
+  keyterms?: string[];
   language: string;
   segmentIndex: number;
   startSeconds: number;
@@ -464,6 +649,8 @@ export async function transcribeLiveWavChunk(params: {
     recordingId: params.recordingId,
     transcriptId: params.transcriptId,
     title: params.title.trim() || 'Live Lecture',
+    courseName: params.courseName?.trim() || undefined,
+    keyterms: params.keyterms && params.keyterms.length > 0 ? params.keyterms : undefined,
     language: params.language,
     segmentIndex: params.segmentIndex,
     startSeconds: params.startSeconds,
@@ -485,6 +672,7 @@ export async function finalizeLiveRecording(params: {
   transcriptId: string | null;
   title: string;
   courseName?: string;
+  keyterms?: string[];
   audioBlob: Blob;
   durationSeconds: number;
   language: string;
@@ -566,15 +754,23 @@ export async function finalizeLiveRecording(params: {
     });
 
     try {
+      const resolvedKeyterms = await resolveVocabularyTerms(
+        params.userId,
+        params.courseName,
+        params.keyterms
+      );
       const correction = await correctTranscriptWithGemini({
         transcriptId: finalTranscript.id,
         transcriptText: cleanText,
+        courseName: params.courseName?.trim() || undefined,
+        customVocabulary: resolvedKeyterms.length > 0 ? resolvedKeyterms : undefined,
       });
       finalTranscript = {
         ...finalTranscript,
         corrected_text: correction.correctedText,
         intelligence_model: correction.modelUsed,
         is_corrected: true,
+        uncertain_spans: correction.uncertainSpans ?? [],
       };
     } catch {
       // Preserve live raw transcript if optional auto-correction fails
@@ -613,11 +809,17 @@ export async function finalizeLiveRecording(params: {
 export async function correctTranscriptWithGemini(params: {
   transcriptId?: string;
   transcriptText: string;
+  courseName?: string;
+  customVocabulary?: string[];
+  lowConfidenceWords?: string[];
 }): Promise<CorrectionResult> {
   return invokeEdgeFunction<CorrectionResult>('gemini-intelligence', {
     action: 'correct_transcript',
     transcriptId: params.transcriptId,
     transcriptText: params.transcriptText,
+    courseName: params.courseName,
+    customVocabulary: params.customVocabulary,
+    lowConfidenceWords: params.lowConfidenceWords,
   });
 }
 
