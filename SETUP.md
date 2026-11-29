@@ -12,9 +12,10 @@ Configure these in `.env.local` or your hosting environment:
 
 ### Server-Side / Supabase Edge Function Secrets ONLY
 Never prefix these with `VITE_` or expose them in browser JavaScript:
-- `GEMINI_API_KEY`: Single Google Gemini API key stored exclusively as a Supabase Edge Function secret.
-- `GEMINI_TRANSCRIPTION_MODEL`: Configurable Gemini audio-capable model (e.g., `gemini-3.5-transcribe`).
-- `GEMINI_INTELLIGENCE_MODEL`: Configurable Gemini text model for transcript correction, summaries, study notes, and Q&A (e.g., `gemini-4-hydrogen`).
+- `DEEPGRAM_API_KEY`: Your Deepgram API key stored exclusively in Supabase Edge Function secrets for audio transcription.
+- `DEEPGRAM_TRANSCRIPTION_MODEL` *(optional)*: Defaults to `nova-3`.
+- `GEMINI_API_KEY`: Your Google Gemini API key stored exclusively in Supabase Edge Function secrets for transcript correction, summaries, study notes, and Q&A.
+- `GEMINI_INTELLIGENCE_MODEL`: Configurable Gemini text model (e.g., `gemini-4-hydrogen`).
 
 ## 2. Supabase URL Configuration (Fixes Confirmation & Password Reset Redirects)
 
@@ -33,24 +34,20 @@ Configure the following in your **Supabase Dashboard -> Authentication -> URL Co
    Under **Authentication -> Providers -> Email**, keep **Confirm email** enabled.
 
 ## 3. Database Migration Setup
-Run `supabase/migrations/0001_initial_schema.sql` in the Supabase SQL Editor or via `supabase db push`.
+Run `supabase/migrations/0001_initial_schema.sql` in the Supabase SQL Editor.
 
-## 4. Deploy Supabase Edge Functions & Configure Secrets
-All Gemini requests run exclusively through Supabase Edge Functions (`transcribe-audio` and `gemini-intelligence`). Never place `GEMINI_API_KEY` in `.env.local` or `VITE_*` variables.
+## 4. Deploy Supabase Edge Functions & Configure Secrets (Dashboard Editor)
+All Deepgram and Gemini requests run exclusively through Supabase Edge Functions (`transcribe-audio` and `gemini-intelligence`). Never place `DEEPGRAM_API_KEY` or `GEMINI_API_KEY` in `.env.local` or `VITE_*` variables.
 
-1. Set your server-side secrets on your Supabase project:
-```bash
-supabase secrets set \
-  GEMINI_API_KEY="YOUR_GOOGLE_GEMINI_API_KEY" \
-  GEMINI_TRANSCRIPTION_MODEL="gemini-3.5-transcribe" \
-  GEMINI_INTELLIGENCE_MODEL="gemini-4-hydrogen"
-```
+1. In **Supabase Dashboard -> Edge Functions -> Secrets**, configure:
+   - `DEEPGRAM_API_KEY`
+   - `DEEPGRAM_TRANSCRIPTION_MODEL` = `nova-3`
+   - `GEMINI_API_KEY`
+   - `GEMINI_INTELLIGENCE_MODEL` = `gemini-4-hydrogen`
 
-2. Deploy both Edge Functions:
-```bash
-supabase functions deploy transcribe-audio
-supabase functions deploy gemini-intelligence
-```
+2. In **Supabase Dashboard -> Edge Functions**, deploy both standalone functions using the browser editor:
+   - `transcribe-audio` (`supabase/functions/transcribe-audio/index.ts`)
+   - `gemini-intelligence` (`supabase/functions/gemini-intelligence/index.ts`)
 
 ## 5. Local Development
 ```bash

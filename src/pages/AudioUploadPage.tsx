@@ -1,6 +1,6 @@
 import { AlertCircle, CheckCircle2, FileAudio, Loader2, Upload } from 'lucide-react';
-import { useState, type ChangeEvent } from 'react';
-import { GEMINI_CONFIG } from '../config/whisperx';
+import { useRef, useState, type ChangeEvent } from 'react';
+import { AI_CONFIG } from '../config/whisperx';
 import { useAuth } from '../context/AuthContext';
 import { saveRecordingAndTranscribe, type TranscriptionProgress } from '../services/whisperxApi';
 import type { AppRoute, WhisperXSettings } from '../types/whisperx';
@@ -26,14 +26,28 @@ export function AudioUploadPage({
   const [transcribing, setTranscribing] = useState(false);
   const [progress, setProgress] = useState<TranscriptionProgress | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const transcribingRef = useRef(false);
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     setErrorMessage(null);
     const chosen = e.target.files?.[0];
     if (!chosen) return;
 
+    if (chosen.size === 0) {
+      setFile(null);
+      setErrorMessage('The selected audio file is empty (0 bytes). Choose a valid recording.');
+      return;
+    }
+
+    const maxUploadBytes = 250 * 1024 * 1024;
+    if (chosen.size > maxUploadBytes) {
+      setFile(null);
+      setErrorMessage('Audio file exceeds the 250 MB upload limit. Split or compress it first.');
+      return;
+    }
+
     const ext = chosen.name.split('.').pop()?.toLowerCase() ?? '';
-    const supported = (GEMINI_CONFIG.supportedAudioFormats as readonly string[]).includes(ext);
+    const supported = (AI_CONFIG.supportedAudioFormats as readonly string[]).includes(ext);
 
     setFile(chosen);
     setIsSupportedExtension(supported);
@@ -45,13 +59,14 @@ export function AudioUploadPage({
   const formatBytes = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 
   const handleTranscribe = async () => {
-    if (!file || !user) return;
+    if (!file || !user || transcribingRef.current) return;
+    transcribingRef.current = true;
     setErrorMessage(null);
     setTranscribing(true);
     setProgress({
       completedSegments: 0,
-      totalSegments: 1,
-      currentStepLabel: 'Inspecting audio file...',
+      totalSegments: 2,
+      currentStepLabel: 'Preparing upload for Deepgram Nova-3...',
     });
 
     try {
@@ -74,6 +89,7 @@ export function AudioUploadPage({
         err instanceof Error ? err.message : 'Failed to transcribe uploaded audio file.'
       );
     } finally {
+      transcribingRef.current = false;
       setTranscribing(false);
     }
   };
@@ -145,7 +161,7 @@ export function AudioUploadPage({
             Choose an audio file from your computer
           </p>
           <p className="mt-1.5 text-xs text-[#A1A1AA]">
-            Supported formats: {GEMINI_CONFIG.supportedAudioFormats.join(', ').toUpperCase()}
+            Supported formats: {AI_CONFIG.supportedAudioFormats.join(', ').toUpperCase()}
           </p>
           <input
             id="audio-file-input"

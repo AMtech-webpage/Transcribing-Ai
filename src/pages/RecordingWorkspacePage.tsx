@@ -112,8 +112,8 @@ export function RecordingWorkspacePage({
   const [waveformBars, setWaveformBars] = useState<number[]>(() => Array(44).fill(12));
   const [inputLevel, setInputLevel] = useState(0);
 
-  // Live transcription state
-  const [liveTranscribeEnabled, setLiveTranscribeEnabled] = useState(true);
+  // Controlled solely from Settings (disabled by default)
+  const liveTranscribeEnabled = settings.enableLiveTranscription;
   const [liveEntries, setLiveEntries] = useState<LiveTranscriptEntry[]>([]);
   const [livePhase, setLivePhase] = useState<'idle' | 'listening' | 'voice' | 'transcribing'>('idle');
   const [liveWarning, setLiveWarning] = useState<string | null>(null);
@@ -155,7 +155,8 @@ export function RecordingWorkspacePage({
   const statusRef = useRef<RecordingStatus>('idle');
   const recordedBlobRef = useRef<Blob | null>(null);
   const transcribingRef = useRef<boolean>(false);
-  const liveEnabledRef = useRef<boolean>(true);
+  const completedSignatureRef = useRef<string | null>(null);
+  const liveEnabledRef = useRef<boolean>(settings.enableLiveTranscription);
   const userIdRef = useRef<string | null>(user?.id ?? null);
   const lectureTitleRef = useRef<string>('');
   const courseNameRef = useRef<string>('');
@@ -175,7 +176,7 @@ export function RecordingWorkspacePage({
   const liveTranscriptIdRef = useRef<string | null>(null);
   const liveSegmentIndexRef = useRef<number>(0);
   const liveSegmentsTextRef = useRef<string[]>([]);
-  const liveModelUsedRef = useRef<string>('gemini-3.5-transcribe');
+  const liveModelUsedRef = useRef<string>('nova-3');
 
   useEffect(() => {
     statusRef.current = status;
@@ -470,6 +471,7 @@ export function RecordingWorkspacePage({
     setErrorMessage(null);
     setInfoMessage(null);
     setRecordedBlob(null);
+    completedSignatureRef.current = null;
     resetLiveSessionState();
 
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
@@ -503,71 +505,73 @@ export function RecordingWorkspacePage({
       source.connect(analyser);
       analyserRef.current = analyser;
 
-      // Real-time 16 kHz PCM capture + Voice Activity Detection (VAD) for immediate live transcription
-      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
-      const silentGain = audioCtx.createGain();
-      silentGain.gain.value = 0;
-      source.connect(processor);
-      processor.connect(silentGain);
-      silentGain.connect(audioCtx.destination);
-      processorRef.current = processor;
-      silentGainRef.current = silentGain;
+      // Only attach real-time 16 kHz VAD capture when explicitly enabled in Settings
+      if (liveEnabledRef.current) {
+        const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+        const silentGain = audioCtx.createGain();
+        silentGain.gain.value = 0;
+        source.connect(processor);
+        processor.connect(silentGain);
+        silentGain.connect(audioCtx.destination);
+        processorRef.current = processor;
+        silentGainRef.current = silentGain;
 
-      processor.onaudioprocess = (audioEvent: AudioProcessingEvent) => {
-        if (statusRef.current !== 'recording' || !liveEnabledRef.current) return;
+        processor.onaudioprocess = (audioEvent: AudioProcessingEvent) => {
+          if (statusRef.current !== 'recording' || !liveEnabledRef.current) return;
 
-        const inputChannel = audioEvent.inputBuffer.getChannelData(0);
-        const downsampled = downsampleBufferTo16kHz(inputChannel, audioCtx.sampleRate);
-        const frameMs = (downsampled.length / TARGET_SAMPLE_RATE) * 1000;
+          const inputChannel = audioEvent.inputBuffer.getChannelData(0);
+          const downsampled = downsampleBufferTo16kHz(inputChannel, audioCtx.sampleRate);
+          const frameMs = (downsampled.length / TARGET_SAMPLE_RATE) * 1000;
 
-        let sumSq = 0;
-        for (let i = 0; i < downsampled.length; i++) {
-          sumSq += downsampled[i] * downsampled[i];
-        }
-        const rms = Math.sqrt(sumSq / Math.max(1, downsampled.length));
-
-        if (rms >= VAD_RMS_THRESHOLD) {
-          if (!isSpeakingRef.current) {
-            isSpeakingRef.current = true;
-            speechStartSecRef.current = computeCurrentElapsedMs() / 1000;
-            if (liveInFlightRef.current === 0) {
-              setLivePhase('voice');
-            }
-            if (preRollRef.current.length > 0) {
-              speechChunksRef.current.push(preRollRef.current);
-              speechSamplesCountRef.current += preRollRef.current.length;
-              preRollRef.current = new Float32Array(0);
-            }
+          let sumSq = 0;
+          for (let i = 0; i < downsampled.length; i++) {
+            sumSq += downsampled[i] * downsampled[i];
           }
+          const rms = Math.sqrt(sumSq / Math.max(1, downsampled.length));
 
-          silenceMsRef.current = 0;
-          speechChunksRef.current.push(downsampled);
-          speechSamplesCountRef.current += downsampled.length;
-
-          const bufferedMs = (speechSamplesCountRef.current / TARGET_SAMPLE_RATE) * 1000;
-          if (bufferedMs >= VAD_MAX_UTTERANCE_MS) {
-            flushBufferedSpeech();
-          }
-        } else if (isSpeakingRef.current) {
-          speechChunksRef.current.push(downsampled);
-          speechSamplesCountRef.current += downsampled.length;
-          silenceMsRef.current += frameMs;
-
-          if (silenceMsRef.current >= VAD_SILENCE_FLUSH_MS) {
-            flushBufferedSpeech();
-            if (liveInFlightRef.current === 0) {
-              setLivePhase('listening');
+          if (rms >= VAD_RMS_THRESHOLD) {
+            if (!isSpeakingRef.current) {
+              isSpeakingRef.current = true;
+              speechStartSecRef.current = computeCurrentElapsedMs() / 1000;
+              if (liveInFlightRef.current === 0) {
+                setLivePhase('voice');
+              }
+              if (preRollRef.current.length > 0) {
+                speechChunksRef.current.push(preRollRef.current);
+                speechSamplesCountRef.current += preRollRef.current.length;
+                preRollRef.current = new Float32Array(0);
+              }
             }
+
+            silenceMsRef.current = 0;
+            speechChunksRef.current.push(downsampled);
+            speechSamplesCountRef.current += downsampled.length;
+
+            const bufferedMs = (speechSamplesCountRef.current / TARGET_SAMPLE_RATE) * 1000;
+            if (bufferedMs >= VAD_MAX_UTTERANCE_MS) {
+              flushBufferedSpeech();
+            }
+          } else if (isSpeakingRef.current) {
+            speechChunksRef.current.push(downsampled);
+            speechSamplesCountRef.current += downsampled.length;
+            silenceMsRef.current += frameMs;
+
+            if (silenceMsRef.current >= VAD_SILENCE_FLUSH_MS) {
+              flushBufferedSpeech();
+              if (liveInFlightRef.current === 0) {
+                setLivePhase('listening');
+              }
+            }
+          } else {
+            // Maintain a 350ms pre-roll ring so the first syllable of speech is never clipped
+            const combined = concatFloat32Arrays([preRollRef.current, downsampled]);
+            preRollRef.current =
+              combined.length > VAD_PRE_ROLL_SAMPLES
+                ? combined.slice(combined.length - VAD_PRE_ROLL_SAMPLES)
+                : combined;
           }
-        } else {
-          // Maintain a 350ms pre-roll ring so the first syllable of speech is never clipped
-          const combined = concatFloat32Arrays([preRollRef.current, downsampled]);
-          preRollRef.current =
-            combined.length > VAD_PRE_ROLL_SAMPLES
-              ? combined.slice(combined.length - VAD_PRE_ROLL_SAMPLES)
-              : combined;
-        }
-      };
+        };
+      }
 
       const mimeType = selectSupportedMimeType();
       mimeTypeRef.current = mimeType;
@@ -713,7 +717,7 @@ export function RecordingWorkspacePage({
         setInfoMessage(
           liveSegmentsTextRef.current.length > 0
             ? `Recording stopped (${formatClock(finalSeconds)}, ${(blob.size / (1024 * 1024)).toFixed(2)} MB). Live transcript is ready — click Save & Open Transcript to finish.`
-            : `Recording stopped (${formatClock(finalSeconds)}, ${(blob.size / (1024 * 1024)).toFixed(2)} MB). Ready to transcribe with Gemini.`
+            : `Recording stopped (${formatClock(finalSeconds)}, ${(blob.size / (1024 * 1024)).toFixed(2)} MB). Ready to transcribe with Deepgram Nova-3.`
         );
         await loadRecoverableSessions();
       } catch (err) {
@@ -726,6 +730,7 @@ export function RecordingWorkspacePage({
 
   const handleRecoverSession = async (session: StoredRecordingSession) => {
     setErrorMessage(null);
+    completedSignatureRef.current = null;
     resetLiveSessionState();
     try {
       const { blob } = await assembleSessionAudioBlob(session.id, session.mimeType);
@@ -759,7 +764,14 @@ export function RecordingWorkspacePage({
   };
 
   const handleTranscribeRecording = async () => {
-    if (!recordedBlob || !user) return;
+    if (!recordedBlob || !user || transcribingRef.current) return;
+
+    const signature = `${sessionIdRef.current ?? 'local'}:${recordedBlob.size}:${recordedDuration}`;
+    if (completedSignatureRef.current === signature) {
+      return;
+    }
+
+    transcribingRef.current = true;
     setErrorMessage(null);
     setInfoMessage(null);
     setTranscribing(true);
@@ -807,6 +819,8 @@ export function RecordingWorkspacePage({
               onProgress: setProgress,
             });
 
+      completedSignatureRef.current = signature;
+
       if (sessionIdRef.current) {
         await deleteStoredRecordingSession(sessionIdRef.current);
         await loadRecoverableSessions();
@@ -818,6 +832,7 @@ export function RecordingWorkspacePage({
         err instanceof Error ? err.message : 'Transcription failed. Your audio remains saved locally.'
       );
     } finally {
+      transcribingRef.current = false;
       setTranscribing(false);
     }
   };
@@ -935,31 +950,19 @@ export function RecordingWorkspacePage({
             Record Lecture
           </h1>
           <p className="mt-1.5 text-sm text-[#A1A1AA]">
-            Capture clear lecture audio with instant live Gemini transcription as you speak.
+            Capture clear lecture audio in the background and transcribe your completed lecture with
+            Deepgram Nova-3.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <label className="inline-flex items-center gap-2 rounded-lg border border-white/12 bg-[#14141D] px-3.5 py-2 text-xs font-medium text-white cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={liveTranscribeEnabled}
-              disabled={isRecordingOrPaused || transcribing}
-              onChange={(e) => setLiveTranscribeEnabled(e.target.checked)}
-              className="h-3.5 w-3.5 accent-[#FF2D55]"
-            />
-            <span>Live Voice Transcription</span>
-          </label>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('upload')}
-            disabled={isRecordingOrPaused || transcribing}
-            className="rounded-lg border border-white/12 bg-[#14141D] px-4 py-2 text-xs font-medium text-white hover:border-white/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-          >
-            Upload Audio Instead
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => onNavigate('upload')}
+          disabled={isRecordingOrPaused || transcribing}
+          className="rounded-lg border border-white/12 bg-[#14141D] px-4 py-2 text-xs font-medium text-white hover:border-white/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+        >
+          Upload Audio Instead
+        </button>
       </div>
 
       {recoverableSessions.length > 0 && status === 'idle' && (
@@ -1262,7 +1265,7 @@ export function RecordingWorkspacePage({
                 />
                 <h2 className="font-display text-sm font-semibold text-white">Live Transcript</h2>
                 <span className="text-[11px] text-[#A1A1AA]">
-                  {livePhase === 'transcribing' && '· Transcribing voice with Gemini...'}
+                  {livePhase === 'transcribing' && '· Transcribing voice with Deepgram...'}
                   {livePhase === 'voice' && '· Voice detected...'}
                   {livePhase === 'listening' && '· Listening for voice...'}
                   {livePhase === 'idle' && liveEntries.length > 0 && `· ${liveEntries.length} segments`}

@@ -7,19 +7,20 @@ export const APP_IDENTITY = {
     'Record lectures, transform speech into accurate transcripts, and turn your recordings into organised study materials with AI.',
 } as const;
 
-export const GEMINI_CONFIG = {
-  transcriptionModel: 'gemini-3.5-transcribe',
+export const AI_CONFIG = {
+  transcriptionModel: 'nova-3',
   intelligenceModel: 'gemini-4-hydrogen',
   supportedAudioFormats: ['wav', 'mp3', 'aiff', 'aac', 'ogg', 'flac', 'm4a', 'webm', 'mp4'],
 } as const;
 
 export const DEFAULT_SETTINGS: WhisperXSettings = {
-  transcriptionModel: GEMINI_CONFIG.transcriptionModel,
-  intelligenceModel: GEMINI_CONFIG.intelligenceModel,
+  transcriptionModel: AI_CONFIG.transcriptionModel,
+  intelligenceModel: AI_CONFIG.intelligenceModel,
   defaultLanguage: 'en',
   exportFormat: 'pdf',
   autoCorrectAfterTranscription: true,
   warnOnTabCloseWhileRecording: true,
+  enableLiveTranscription: false,
 };
 
 export function getEnvironmentReadiness() {

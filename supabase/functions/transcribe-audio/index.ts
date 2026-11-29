@@ -91,129 +91,287 @@ async function requireAuthenticatedUser(
   return { user, supabase };
 }
 
-class GeminiApiError extends Error {
+class DeepgramApiError extends Error {
   status: number;
   code: string;
 
   constructor(message: string, status: number, code: string) {
     super(message);
-    this.name = 'GeminiApiError';
+    this.name = 'DeepgramApiError';
     this.status = status;
     this.code = code;
   }
 }
 
-function getGeminiTranscriptionConfig(): { apiKey: string; transcriptionModel: string } {
-  const apiKey = Deno.env.get('GEMINI_API_KEY')?.trim() ?? '';
-  const transcriptionModel =
-    Deno.env.get('GEMINI_TRANSCRIPTION_MODEL')?.trim() || 'gemini-3.5-transcribe';
+function getDeepgramConfig(): { apiKey: string; model: string } {
+  const apiKey = Deno.env.get('DEEPGRAM_API_KEY')?.trim() ?? '';
+  const model = Deno.env.get('DEEPGRAM_TRANSCRIPTION_MODEL')?.trim() || 'nova-3';
 
   if (!apiKey) {
-    throw new GeminiApiError(
-      'GEMINI_API_KEY is not configured in Supabase Edge Function secrets.',
+    throw new DeepgramApiError(
+      'DEEPGRAM_API_KEY is not configured in Supabase Edge Function secrets.',
       500,
-      'MISSING_GEMINI_API_KEY'
+      'MISSING_DEEPGRAM_API_KEY'
     );
   }
 
-  return { apiKey, transcriptionModel };
+  return { apiKey, model };
 }
 
-interface GeminiPart {
-  text?: string;
-  inlineData?: {
-    mimeType: string;
-    data: string;
+function decodeBase64ToBytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+interface DeepgramWord {
+  word: string;
+  punctuated_word?: string;
+  start: number;
+  end: number;
+  confidence?: number;
+  speaker?: number;
+}
+
+interface DeepgramParagraphSentence {
+  text: string;
+  start: number;
+  end: number;
+}
+
+interface DeepgramParagraphBlock {
+  sentences?: DeepgramParagraphSentence[];
+  num_words?: number;
+  start: number;
+  end: number;
+  speaker?: number;
+}
+
+interface DeepgramUtterance {
+  speaker?: number;
+  start: number;
+  end: number;
+  transcript: string;
+}
+
+interface DeepgramResponse {
+  metadata?: {
+    request_id?: string;
+    duration?: number;
+    channels?: number;
+  };
+  results?: {
+    channels?: Array<{
+      detected_language?: string;
+      alternatives?: Array<{
+        transcript?: string;
+        confidence?: number;
+        words?: DeepgramWord[];
+        paragraphs?: {
+          transcript?: string;
+          paragraphs?: DeepgramParagraphBlock[];
+        };
+      }>;
+    }>;
+    utterances?: DeepgramUtterance[];
   };
 }
 
-async function callGeminiAudioTranscription(options: {
-  model: string;
+function formatTranscriptFromDeepgram(
+  data: DeepgramResponse,
+  timeOffsetSeconds = 0
+): {
+  text: string;
+  detectedLanguage: string | null;
+  durationSeconds: number;
+  confidence: number | null;
+  requestId: string | null;
+  words: Array<{
+    word: string;
+    start: number;
+    end: number;
+    confidence?: number;
+    speaker?: number;
+  }>;
+  paragraphs: Array<{
+    speaker: string | null;
+    startSeconds: number;
+    endSeconds: number;
+    text: string;
+  }>;
+} {
+  const channel = data.results?.channels?.[0];
+  const alt = channel?.alternatives?.[0];
+  const rawParagraphs = alt?.paragraphs?.paragraphs ?? [];
+  const rawWords = alt?.words ?? [];
+
+  const uniqueSpeakers = new Set<number>();
+  for (const p of rawParagraphs) {
+    if (typeof p.speaker === 'number') uniqueSpeakers.add(p.speaker);
+  }
+  if (uniqueSpeakers.size === 0) {
+    for (const w of rawWords) {
+      if (typeof w.speaker === 'number') uniqueSpeakers.add(w.speaker);
+    }
+  }
+  const hasMultipleSpeakers = uniqueSpeakers.size > 1;
+
+  const formattedParagraphs: Array<{
+    speaker: string | null;
+    startSeconds: number;
+    endSeconds: number;
+    text: string;
+  }> = [];
+
+  if (rawParagraphs.length > 0) {
+    let lastSpeaker: number | null = null;
+
+    for (const para of rawParagraphs) {
+      const sentenceText = (para.sentences ?? [])
+        .map((s) => s.text.trim())
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+      if (!sentenceText) continue;
+
+      const speakerNum = typeof para.speaker === 'number' ? para.speaker : null;
+      const speakerLabel =
+        speakerNum !== null ? `Speaker ${speakerNum + 1}` : null;
+
+      let blockText = sentenceText;
+      if (hasMultipleSpeakers && speakerNum !== null && speakerNum !== lastSpeaker) {
+        blockText = `Speaker ${speakerNum + 1}: ${sentenceText}`;
+        lastSpeaker = speakerNum;
+      }
+
+      formattedParagraphs.push({
+        speaker: speakerLabel,
+        startSeconds: Number((para.start + timeOffsetSeconds).toFixed(2)),
+        endSeconds: Number((para.end + timeOffsetSeconds).toFixed(2)),
+        text: blockText,
+      });
+    }
+  }
+
+  const combinedText =
+    formattedParagraphs.length > 0
+      ? formattedParagraphs.map((p) => p.text).join('\n\n').trim()
+      : (alt?.paragraphs?.transcript || alt?.transcript || '').trim();
+
+  const words = rawWords.map((w) => ({
+    word: w.punctuated_word || w.word,
+    start: Number((w.start + timeOffsetSeconds).toFixed(3)),
+    end: Number((w.end + timeOffsetSeconds).toFixed(3)),
+    ...(typeof w.confidence === 'number' ? { confidence: Number(w.confidence.toFixed(3)) } : {}),
+    ...(typeof w.speaker === 'number' ? { speaker: w.speaker } : {}),
+  }));
+
+  return {
+    text: combinedText,
+    detectedLanguage: channel?.detected_language ?? null,
+    durationSeconds: Number((data.metadata?.duration ?? 0).toFixed(2)),
+    confidence: typeof alt?.confidence === 'number' ? Number(alt.confidence.toFixed(3)) : null,
+    requestId: data.metadata?.request_id ?? null,
+    words,
+    paragraphs: formattedParagraphs,
+  };
+}
+
+async function callDeepgramPrerecorded(options: {
   apiKey: string;
-  parts: GeminiPart[];
-}): Promise<{ text: string; model: string; noSpeechDetected: boolean }> {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    options.model
-  )}:generateContent`;
+  model: string;
+  language: string;
+  audioUrl?: string;
+  audioBytes?: Uint8Array;
+  mimeType?: string;
+}): Promise<DeepgramResponse> {
+  const params = new URLSearchParams({
+    model: options.model,
+    smart_format: 'true',
+    punctuate: 'true',
+    paragraphs: 'true',
+    diarize: 'true',
+    utterances: 'true',
+  });
+
+  if (options.language && options.language !== 'auto') {
+    params.set('language', options.language);
+  } else {
+    params.set('detect_language', 'true');
+  }
+
+  const endpoint = `https://api.deepgram.com/v1/listen?${params.toString()}`;
+
+  const headers: Record<string, string> = {
+    Authorization: `Token ${options.apiKey}`,
+  };
+
+  let body: BodyInit;
+  if (options.audioUrl) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify({ url: options.audioUrl });
+  } else if (options.audioBytes && options.mimeType) {
+    headers['Content-Type'] = options.mimeType;
+    body = options.audioBytes as unknown as BodyInit;
+  } else {
+    throw new DeepgramApiError('Missing audio input for Deepgram.', 400, 'MISSING_AUDIO');
+  }
 
   const res = await fetch(endpoint, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': options.apiKey,
-    },
-    body: JSON.stringify({
-      contents: [
-        {
-          role: 'user',
-          parts: options.parts,
-        },
-      ],
-    }),
+    headers,
+    body,
   });
 
   if (!res.ok) {
-    let upstreamMessage = `Gemini API returned HTTP ${res.status}.`;
+    let upstreamMessage = `Deepgram API returned HTTP ${res.status}.`;
     try {
       const errJson = await res.json();
-      if (errJson?.error?.message) {
-        upstreamMessage = errJson.error.message;
-      }
+      if (errJson?.err_msg) upstreamMessage = errJson.err_msg;
+      else if (errJson?.message) upstreamMessage = errJson.message;
+      else if (errJson?.error) upstreamMessage = String(errJson.error);
     } catch {
-      // Ignore JSON parse error
+      // Ignore JSON parse errors on error body
+    }
+
+    if (res.status === 401 || res.status === 403) {
+      throw new DeepgramApiError(
+        'Deepgram authentication failed. Verify DEEPGRAM_API_KEY in Supabase Edge Function secrets.',
+        403,
+        'INVALID_DEEPGRAM_CREDENTIALS'
+      );
     }
 
     if (res.status === 429) {
-      throw new GeminiApiError(
-        'Gemini API quota or rate limit exceeded. Please wait a moment and try again.',
+      throw new DeepgramApiError(
+        'Deepgram API rate limit or concurrency limit reached. Please wait a moment and try again.',
         429,
         'RATE_LIMIT_EXCEEDED'
       );
     }
 
-    if (res.status === 404) {
-      throw new GeminiApiError(
-        `Configured Gemini model "${options.model}" is unavailable or unsupported. Check GEMINI_TRANSCRIPTION_MODEL in Supabase secrets.`,
-        404,
-        'UNSUPPORTED_MODEL'
+    if (res.status === 400 || res.status === 415) {
+      throw new DeepgramApiError(
+        `Deepgram could not process this audio format: ${upstreamMessage}`,
+        400,
+        'UNSUPPORTED_AUDIO_FORMAT'
       );
     }
 
-    if (res.status === 401 || res.status === 403) {
-      throw new GeminiApiError(
-        'Gemini API authentication failed. Verify GEMINI_API_KEY in Supabase Edge Function secrets.',
-        403,
-        'INVALID_GEMINI_CREDENTIALS'
-      );
-    }
-
-    throw new GeminiApiError(upstreamMessage, res.status >= 500 ? 502 : res.status, 'GEMINI_ERROR');
-  }
-
-  const data = await res.json();
-  const candidate = data?.candidates?.[0];
-  const textParts: string[] = (candidate?.content?.parts ?? [])
-    .map((p: { text?: string }) => p.text ?? '')
-    .filter(Boolean);
-
-  const text = textParts.join('\n').trim();
-  if (!text) {
-    const finishReason = candidate?.finishReason as string | undefined;
-    // When audio contains silence or no recognizable speech, Gemini completes normally with STOP and empty text.
-    if (!finishReason || finishReason === 'STOP') {
-      return { text: '', model: options.model, noSpeechDetected: true };
-    }
-    throw new GeminiApiError(
-      `Gemini transcription stopped before returning text (reason: ${finishReason}).`,
-      502,
-      'EMPTY_GEMINI_RESPONSE'
+    throw new DeepgramApiError(
+      upstreamMessage,
+      res.status >= 500 ? 502 : res.status,
+      'DEEPGRAM_ERROR'
     );
   }
 
-  return { text, model: options.model, noSpeechDetected: false };
+  return (await res.json()) as DeepgramResponse;
 }
 
-interface TranscribeSegmentRequest {
+interface TranscribeRequest {
   recordingId?: string;
   transcriptId?: string | null;
   title?: string;
@@ -221,8 +379,10 @@ interface TranscribeSegmentRequest {
   segmentIndex?: number;
   startSeconds?: number;
   endSeconds?: number;
-  mimeType: string;
-  audioBase64: string;
+  storagePath?: string;
+  mimeType?: string;
+  audioBase64?: string;
+  isLiveChunk?: boolean;
 }
 
 Deno.serve(async (req: Request) => {
@@ -239,7 +399,7 @@ Deno.serve(async (req: Request) => {
     return errorResponse(auth.error, auth.status, 'UNAUTHORIZED');
   }
 
-  let body: TranscribeSegmentRequest;
+  let body: TranscribeRequest;
   try {
     body = await req.json();
   } catch {
@@ -253,17 +413,22 @@ Deno.serve(async (req: Request) => {
     language = 'auto',
     segmentIndex = 0,
     startSeconds = 0,
-    endSeconds = 0,
+    storagePath,
     mimeType,
     audioBase64,
+    isLiveChunk = false,
   } = body;
 
-  if (!audioBase64 || typeof audioBase64 !== 'string') {
-    return errorResponse('Missing audioBase64 payload.', 400, 'MISSING_AUDIO');
+  if (!storagePath && (!audioBase64 || typeof audioBase64 !== 'string')) {
+    return errorResponse(
+      'Provide either storagePath or audioBase64 to transcribe.',
+      400,
+      'MISSING_AUDIO'
+    );
   }
 
-  const normalizedMimeType = mimeType?.split(';')[0]?.trim().toLowerCase() ?? '';
-  if (!normalizedMimeType.startsWith('audio/')) {
+  const normalizedMimeType = mimeType?.split(';')[0]?.trim().toLowerCase() ?? 'audio/webm';
+  if (!storagePath && !normalizedMimeType.startsWith('audio/') && !normalizedMimeType.startsWith('video/')) {
     return errorResponse(
       'Invalid or unsupported audio MIME type. Expected an audio/* MIME type.',
       400,
@@ -271,46 +436,84 @@ Deno.serve(async (req: Request) => {
     );
   }
 
-  if (audioBase64.length > 28 * 1024 * 1024) {
+  if (audioBase64 && audioBase64.length > 28 * 1024 * 1024) {
     return errorResponse(
-      'Audio segment exceeds Edge Function size limit. Split long recordings into smaller segments before transcribing.',
+      'Inline audio segment exceeds Edge Function size limit. Upload large recordings to storage first.',
       413,
       'PAYLOAD_TOO_LARGE'
     );
   }
 
   try {
-    const config = getGeminiTranscriptionConfig();
+    const config = getDeepgramConfig();
 
-    const languageInstruction =
-      language && language !== 'auto'
-        ? `Primary language hint: ${language}.`
-        : 'Detect the spoken language automatically.';
+    // Prevent duplicate transcription if a full-recording request was already completed
+    if (recordingId && !isLiveChunk && storagePath) {
+      const { data: existingTx } = await auth.supabase
+        .from('transcripts')
+        .select('id, raw_text, transcription_model, language')
+        .eq('recording_id', recordingId)
+        .maybeSingle();
 
-    const prompt = [
-      'Transcribe all spoken words in this audio accurately with natural punctuation.',
-      languageInstruction,
-      'If multiple speakers are clearly audible, label speaker changes (e.g., "Speaker 1:", "Speaker 2:").',
-      'Return only the spoken transcript text without commentary.',
-    ].join(' ');
+      if (existingTx?.raw_text?.trim()) {
+        return jsonResponse({
+          transcriptId: existingTx.id,
+          segmentIndex: 0,
+          text: existingTx.raw_text,
+          noSpeechDetected: false,
+          modelUsed: existingTx.transcription_model || config.model,
+          detectedLanguage: existingTx.language,
+          deduplicated: true,
+        });
+      }
+    }
 
-    const result = await callGeminiAudioTranscription({
-      model: config.transcriptionModel,
+    let deepgramPayload: {
+      audioUrl?: string;
+      audioBytes?: Uint8Array;
+      mimeType?: string;
+    };
+
+    if (storagePath) {
+      // Ensure user owns the storage object path (first folder segment is auth.user.id)
+      if (!storagePath.startsWith(`${auth.user.id}/`)) {
+        return errorResponse('Access denied for requested audio file.', 403, 'FORBIDDEN_STORAGE_PATH');
+      }
+
+      const { data: signed, error: signError } = await auth.supabase.storage
+        .from('lecture-audio')
+        .createSignedUrl(storagePath, 180);
+
+      if (signError || !signed?.signedUrl) {
+        return errorResponse(
+          'Unable to create secure audio access link for transcription.',
+          500,
+          'SIGNED_URL_ERROR',
+          signError?.message
+        );
+      }
+
+      deepgramPayload = { audioUrl: signed.signedUrl };
+    } else {
+      deepgramPayload = {
+        audioBytes: decodeBase64ToBytes(audioBase64!),
+        mimeType: normalizedMimeType,
+      };
+    }
+
+    const dgRaw = await callDeepgramPrerecorded({
       apiKey: config.apiKey,
-      parts: [
-        {
-          inlineData: {
-            mimeType: normalizedMimeType,
-            data: audioBase64,
-          },
-        },
-        { text: prompt },
-      ],
+      model: config.model,
+      language,
+      ...deepgramPayload,
     });
+
+    const formatted = formatTranscriptFromDeepgram(dgRaw, startSeconds);
+    const noSpeechDetected = !formatted.text;
 
     let activeTranscriptId = transcriptId ?? null;
 
-    if (recordingId && !result.noSpeechDetected) {
+    if (recordingId && !noSpeechDetected) {
       const { data: rec, error: recError } = await auth.supabase
         .from('recordings')
         .select('id, user_id')
@@ -320,6 +523,11 @@ Deno.serve(async (req: Request) => {
       if (recError || !rec) {
         return errorResponse('Recording not found or access denied.', 404, 'RECORDING_NOT_FOUND');
       }
+
+      const resolvedLanguage =
+        language === 'auto'
+          ? formatted.detectedLanguage || 'en'
+          : language;
 
       if (!activeTranscriptId) {
         const { data: existingTranscript } = await auth.supabase
@@ -337,8 +545,8 @@ Deno.serve(async (req: Request) => {
               recording_id: recordingId,
               user_id: auth.user.id,
               title,
-              language: language === 'auto' ? 'en' : language,
-              transcription_model: result.model,
+              language: resolvedLanguage,
+              transcription_model: config.model,
               raw_text: '',
               word_count: 0,
             })
@@ -359,27 +567,59 @@ Deno.serve(async (req: Request) => {
       }
 
       if (activeTranscriptId) {
-        const { error: segError } = await auth.supabase.from('transcript_segments').upsert(
-          {
+        // Persist speaker-labeled paragraph segments when Deepgram returns full-recording paragraphs
+        if (storagePath && formatted.paragraphs.length > 0) {
+          const segmentRows = formatted.paragraphs.map((p, idx) => ({
             transcript_id: activeTranscriptId,
             recording_id: recordingId,
             user_id: auth.user.id,
-            segment_index: segmentIndex,
-            start_seconds: startSeconds,
-            end_seconds: endSeconds,
-            original_text: result.text,
+            segment_index: idx,
+            start_seconds: p.startSeconds,
+            end_seconds: p.endSeconds,
+            speaker_label: p.speaker,
+            original_text: p.text,
             processing_status: 'completed',
-          },
-          { onConflict: 'recording_id,segment_index' }
-        );
+          }));
 
-        if (segError) {
-          return errorResponse(
-            'Transcription succeeded, but saving the segment failed.',
-            500,
-            'DB_SEGMENT_SAVE_ERROR',
-            segError.message
+          const { error: segError } = await auth.supabase
+            .from('transcript_segments')
+            .upsert(segmentRows, { onConflict: 'recording_id,segment_index' });
+
+          if (segError) {
+            return errorResponse(
+              'Transcription succeeded, but saving transcript segments failed.',
+              500,
+              'DB_SEGMENT_SAVE_ERROR',
+              segError.message
+            );
+          }
+        } else {
+          const fallbackSpeaker = formatted.paragraphs[0]?.speaker ?? null;
+          const { error: segError } = await auth.supabase.from('transcript_segments').upsert(
+            {
+              transcript_id: activeTranscriptId,
+              recording_id: recordingId,
+              user_id: auth.user.id,
+              segment_index: segmentIndex,
+              start_seconds: startSeconds,
+              end_seconds: formatted.durationSeconds
+                ? Number((startSeconds + formatted.durationSeconds).toFixed(2))
+                : startSeconds,
+              speaker_label: fallbackSpeaker,
+              original_text: formatted.text,
+              processing_status: 'completed',
+            },
+            { onConflict: 'recording_id,segment_index' }
           );
+
+          if (segError) {
+            return errorResponse(
+              'Transcription succeeded, but saving the segment failed.',
+              500,
+              'DB_SEGMENT_SAVE_ERROR',
+              segError.message
+            );
+          }
         }
       }
     }
@@ -387,12 +627,18 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({
       transcriptId: activeTranscriptId,
       segmentIndex,
-      text: result.text,
-      noSpeechDetected: result.noSpeechDetected,
-      modelUsed: result.model,
+      text: formatted.text,
+      noSpeechDetected,
+      modelUsed: config.model,
+      detectedLanguage: formatted.detectedLanguage,
+      durationSeconds: formatted.durationSeconds,
+      confidence: formatted.confidence,
+      requestId: formatted.requestId,
+      words: formatted.words,
+      paragraphsCount: formatted.paragraphs.length,
     });
   } catch (err) {
-    if (err instanceof GeminiApiError) {
+    if (err instanceof DeepgramApiError) {
       return errorResponse(err.message, err.status, err.code);
     }
     const message = err instanceof Error ? err.message : 'Unexpected transcription failure.';

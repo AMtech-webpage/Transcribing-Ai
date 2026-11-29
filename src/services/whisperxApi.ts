@@ -1,4 +1,4 @@
-import { blobToBase64, prepareAudioSegmentsForGemini } from '../lib/audioChunker';
+import { blobToBase64, prepareAudioSegmentsForTranscription } from '../lib/audioChunker';
 import { getSupabaseClient } from '../lib/supabase';
 import type {
   AISummary,
@@ -127,6 +127,8 @@ export async function fetchTranscriptSegments(
   return (data as TranscriptSegment[]) ?? [];
 }
 
+const inFlightTranscriptions = new Set<string>();
+
 export async function saveRecordingAndTranscribe(params: {
   userId: string;
   title: string;
@@ -139,38 +141,48 @@ export async function saveRecordingAndTranscribe(params: {
   autoCorrect: boolean;
   onProgress?: (progress: TranscriptionProgress) => void;
 }): Promise<{ recording: Recording; transcript: Transcript }> {
+  const requestKey = `${params.userId}:${params.fileName}:${params.audioBlob.size}:${Math.round(
+    params.durationSeconds
+  )}`;
+  if (inFlightTranscriptions.has(requestKey)) {
+    throw new Error('Transcription is already in progress for this audio. Please wait.');
+  }
+  inFlightTranscriptions.add(requestKey);
+
   const client = getSupabaseClient();
   const cleanTitle = params.title.trim() || 'Untitled Lecture';
 
   // 1. Create initial recording row
-  const { data: recData, error: recError } = await client
-    .from('recordings')
-    .insert({
-      user_id: params.userId,
-      title: cleanTitle,
-      course_name: params.courseName?.trim() || null,
-      duration_seconds: Math.max(0, Math.round(params.durationSeconds)),
-      file_size_bytes: params.audioBlob.size,
-      mime_type: (params.audioBlob.type || 'audio/webm').split(';')[0],
-      source_type: params.sourceType,
-      status: 'processing',
-      segment_count: 1,
-    })
-    .select('*')
-    .single();
-
-  if (recError || !recData) {
-    throw new Error(recError?.message ?? 'Failed to create recording entry in database.');
-  }
-
-  const recording = recData as Recording;
+  let recording: Recording | null = null;
 
   try {
+    const { data: recData, error: recError } = await client
+      .from('recordings')
+      .insert({
+        user_id: params.userId,
+        title: cleanTitle,
+        course_name: params.courseName?.trim() || null,
+        duration_seconds: Math.max(0, Math.round(params.durationSeconds)),
+        file_size_bytes: params.audioBlob.size,
+        mime_type: (params.audioBlob.type || 'audio/webm').split(';')[0],
+        source_type: params.sourceType,
+        status: 'processing',
+        segment_count: 1,
+      })
+      .select('*')
+      .single();
+
+    if (recError || !recData) {
+      throw new Error(recError?.message ?? 'Failed to create recording entry in database.');
+    }
+
+    recording = recData as Recording;
+
     // 2. Upload audio to private Supabase Storage bucket
     params.onProgress?.({
       completedSegments: 0,
-      totalSegments: 1,
-      currentStepLabel: 'Uploading audio securely to storage...',
+      totalSegments: 2,
+      currentStepLabel: 'Uploading audio securely to Supabase Storage...',
     });
 
     const storagePath = `${params.userId}/${recording.id}/${params.fileName}`;
@@ -181,7 +193,9 @@ export async function saveRecordingAndTranscribe(params: {
         upsert: true,
       });
 
+    let uploadedStoragePath: string | null = null;
     if (!uploadError) {
+      uploadedStoragePath = storagePath;
       await client
         .from('recordings')
         .update({ storage_path: storagePath })
@@ -189,47 +203,87 @@ export async function saveRecordingAndTranscribe(params: {
       recording.storage_path = storagePath;
     }
 
-    // 3. Prepare valid audio segments for Gemini
-    params.onProgress?.({
-      completedSegments: 0,
-      totalSegments: 1,
-      currentStepLabel: 'Preparing audio segments for Gemini transcription...',
-    });
+    interface DeepgramTranscriptionResponse {
+      transcriptId: string | null;
+      segmentIndex: number;
+      text: string;
+      noSpeechDetected?: boolean;
+      modelUsed: string;
+      detectedLanguage?: string | null;
+      durationSeconds?: number;
+      paragraphsCount?: number;
+    }
 
-    const segments = await prepareAudioSegmentsForGemini(
-      params.audioBlob,
-      params.durationSeconds
-    );
-
-    await client
-      .from('recordings')
-      .update({ segment_count: segments.length })
-      .eq('id', recording.id);
-
-    // 4. Transcribe segments sequentially via Supabase Edge Function
     let transcriptId: string | null = null;
-    let modelUsed = 'gemini-3.5-transcribe';
-    const segmentTexts: string[] = [];
+    let modelUsed = 'nova-3';
+    let detectedLanguage: string | null = null;
+    let combinedRawText = '';
+    let totalSteps = 2;
 
-    for (let i = 0; i < segments.length; i++) {
-      const seg = segments[i];
+    if (uploadedStoragePath) {
+      // 3A. Preferred path: single Deepgram Nova-3 prerecorded call via signed Storage URL
       params.onProgress?.({
-        completedSegments: i,
-        totalSegments: segments.length,
-        currentStepLabel: `Transcribing segment ${i + 1} of ${segments.length}...`,
+        completedSegments: 1,
+        totalSegments: 2,
+        currentStepLabel: 'Transcribing lecture with Deepgram Nova-3 (speaker diarization & timestamps)...',
       });
 
-      interface SegmentTranscriptionResponse {
-        transcriptId: string | null;
-        segmentIndex: number;
-        text: string;
-        noSpeechDetected?: boolean;
-        modelUsed: string;
-      }
+      const res: DeepgramTranscriptionResponse =
+        await invokeEdgeFunction<DeepgramTranscriptionResponse>('transcribe-audio', {
+        recordingId: recording.id,
+        title: cleanTitle,
+        language: params.language,
+        storagePath: uploadedStoragePath,
+      });
 
-      const res: SegmentTranscriptionResponse = await invokeEdgeFunction<SegmentTranscriptionResponse>(
-        'transcribe-audio',
-        {
+      transcriptId = res.transcriptId;
+      modelUsed = res.modelUsed || 'nova-3';
+      detectedLanguage = res.detectedLanguage ?? null;
+      if (res.text && !res.noSpeechDetected) {
+        combinedRawText = res.text.trim();
+      }
+      if (res.paragraphsCount && res.paragraphsCount > 0) {
+        await client
+          .from('recordings')
+          .update({
+            segment_count: res.paragraphsCount,
+            ...(res.durationSeconds && !recording.duration_seconds
+              ? { duration_seconds: Math.round(res.durationSeconds) }
+              : {}),
+          })
+          .eq('id', recording.id);
+      }
+    } else {
+      // 3B. Fallback path if Storage upload fails: split into WAV segments and send inline
+      params.onProgress?.({
+        completedSegments: 0,
+        totalSegments: 1,
+        currentStepLabel: 'Preparing audio segments for Deepgram transcription...',
+      });
+
+      const segments = await prepareAudioSegmentsForTranscription(
+        params.audioBlob,
+        params.durationSeconds
+      );
+      totalSteps = segments.length + 1;
+
+      await client
+        .from('recordings')
+        .update({ segment_count: segments.length })
+        .eq('id', recording.id);
+
+      const segmentTexts: string[] = [];
+
+      for (let i = 0; i < segments.length; i++) {
+        const seg = segments[i];
+        params.onProgress?.({
+          completedSegments: i,
+          totalSegments: totalSteps,
+          currentStepLabel: `Transcribing segment ${i + 1} of ${segments.length} with Deepgram Nova-3...`,
+        });
+
+        const res: DeepgramTranscriptionResponse =
+          await invokeEdgeFunction<DeepgramTranscriptionResponse>('transcribe-audio', {
           recordingId: recording.id,
           transcriptId,
           title: cleanTitle,
@@ -239,19 +293,23 @@ export async function saveRecordingAndTranscribe(params: {
           endSeconds: seg.endSeconds,
           mimeType: seg.mimeType,
           audioBase64: seg.base64,
-        }
-      );
+        });
 
-      if (res.transcriptId) {
-        transcriptId = res.transcriptId;
+        if (res.transcriptId) {
+          transcriptId = res.transcriptId;
+        }
+        modelUsed = res.modelUsed || 'nova-3';
+        if (res.detectedLanguage && !detectedLanguage) {
+          detectedLanguage = res.detectedLanguage;
+        }
+        if (res.text && !res.noSpeechDetected) {
+          segmentTexts.push(res.text.trim());
+        }
       }
-      modelUsed = res.modelUsed;
-      if (res.text && !res.noSpeechDetected) {
-        segmentTexts.push(res.text.trim());
-      }
+
+      combinedRawText = segmentTexts.join('\n\n').trim();
     }
 
-    const combinedRawText = segmentTexts.join('\n\n').trim();
     if (!combinedRawText) {
       throw new Error(
         'No audible speech was detected in this audio. Check your microphone input level or audio file volume and try again.'
@@ -267,6 +325,7 @@ export async function saveRecordingAndTranscribe(params: {
           raw_text: combinedRawText,
           word_count: wordCount,
           transcription_model: modelUsed,
+          ...(detectedLanguage ? { language: detectedLanguage } : {}),
         })
         .eq('id', transcriptId)
         .select('*')
@@ -281,7 +340,8 @@ export async function saveRecordingAndTranscribe(params: {
           recording_id: recording.id,
           user_id: params.userId,
           title: cleanTitle,
-          language: params.language === 'auto' ? 'en' : params.language,
+          language:
+            params.language === 'auto' ? detectedLanguage || 'en' : params.language,
           transcription_model: modelUsed,
           raw_text: combinedRawText,
           word_count: wordCount,
@@ -295,12 +355,12 @@ export async function saveRecordingAndTranscribe(params: {
       finalTranscript = createdTx as Transcript;
     }
 
-    // 5. Optional automatic intelligent correction via Gemini
+    // 4. Optional automatic intelligent correction via Gemini
     if (params.autoCorrect && combinedRawText) {
       params.onProgress?.({
-        completedSegments: segments.length,
-        totalSegments: segments.length,
-        currentStepLabel: 'Applying intelligent grammar & terminology correction...',
+        completedSegments: totalSteps - 1,
+        totalSegments: totalSteps,
+        currentStepLabel: 'Proofreading grammar & terminology with Gemini...',
       });
 
       try {
@@ -327,19 +387,23 @@ export async function saveRecordingAndTranscribe(params: {
     recording.status = 'completed';
 
     params.onProgress?.({
-      completedSegments: segments.length,
-      totalSegments: segments.length,
+      completedSegments: totalSteps,
+      totalSegments: totalSteps,
       currentStepLabel: 'Transcription complete.',
     });
 
     return { recording, transcript: finalTranscript };
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Transcription failed.';
-    await client
-      .from('recordings')
-      .update({ status: 'failed', error_message: message })
-      .eq('id', recording.id);
+    if (recording) {
+      await client
+        .from('recordings')
+        .update({ status: 'failed', error_message: message })
+        .eq('id', recording.id);
+    }
     throw err;
+  } finally {
+    inFlightTranscriptions.delete(requestKey);
   }
 }
 
@@ -406,6 +470,7 @@ export async function transcribeLiveWavChunk(params: {
     endSeconds: params.endSeconds,
     mimeType: 'audio/wav',
     audioBase64,
+    isLiveChunk: true,
   }).then((res) => ({
     transcriptId: res.transcriptId,
     text: res.text?.trim() ?? '',
@@ -602,6 +667,7 @@ export async function askLectureQuestionWithGemini(params: {
 export async function checkGeminiEdgeHealth(): Promise<{
   ok: boolean;
   geminiApiKeyConfigured: boolean;
+  deepgramApiKeyConfigured: boolean;
   transcriptionModel: string;
   intelligenceModel: string;
 }> {

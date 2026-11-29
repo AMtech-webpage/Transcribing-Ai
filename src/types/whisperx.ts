@@ -120,4 +120,5 @@ export interface WhisperXSettings {
   exportFormat: 'txt' | 'pdf' | 'docx';
   autoCorrectAfterTranscription: boolean;
   warnOnTabCloseWhileRecording: boolean;
+  enableLiveTranscription: boolean;
 }

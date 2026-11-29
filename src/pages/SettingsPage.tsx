@@ -17,6 +17,7 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
   const [healthResult, setHealthResult] = useState<{
     ok: boolean;
     geminiApiKeyConfigured: boolean;
+    deepgramApiKeyConfigured: boolean;
     transcriptionModel: string;
     intelligenceModel: string;
   } | null>(null);
@@ -156,6 +157,26 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
                 className="h-4 w-4 accent-[#FF2D55]"
               />
             </label>
+
+            <label className="flex items-center justify-between gap-4 cursor-pointer">
+              <div>
+                <p className="text-xs font-medium text-white">
+                  Enable live transcription during recording
+                </p>
+                <p className="text-[11px] text-[#A1A1AA]">
+                  Streams speech phrases while recording. Keep disabled to transcribe the full
+                  recording once stopped.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={draft.enableLiveTranscription}
+                onChange={(e) =>
+                  setDraft({ ...draft, enableLiveTranscription: e.target.checked })
+                }
+                className="h-4 w-4 accent-[#FF2D55]"
+              />
+            </label>
           </div>
         </div>
 
@@ -226,15 +247,29 @@ export function SettingsPage({ settings, onSaveSettings }: SettingsPageProps) {
         )}
 
         {healthResult && (
-          <div className="grid gap-3 rounded-lg border border-white/8 bg-[#14141D] p-4 sm:grid-cols-3 text-xs">
+          <div className="grid gap-3 rounded-lg border border-white/8 bg-[#14141D] p-4 sm:grid-cols-2 lg:grid-cols-4 text-xs">
             <div>
-              <p className="text-[#A1A1AA]">Server Secret Status</p>
+              <p className="text-[#A1A1AA]">Deepgram Secret (Audio)</p>
+              <p
+                className={`mt-1 font-medium ${
+                  healthResult.deepgramApiKeyConfigured ? 'text-emerald-300' : 'text-[#FFB3C1]'
+                }`}
+              >
+                {healthResult.deepgramApiKeyConfigured
+                  ? 'Configured on Server'
+                  : 'Missing DEEPGRAM_API_KEY'}
+              </p>
+            </div>
+            <div>
+              <p className="text-[#A1A1AA]">Gemini Secret (Intelligence)</p>
               <p
                 className={`mt-1 font-medium ${
                   healthResult.geminiApiKeyConfigured ? 'text-emerald-300' : 'text-[#FFB3C1]'
                 }`}
               >
-                {healthResult.geminiApiKeyConfigured ? 'Configured on Server' : 'Missing on Server'}
+                {healthResult.geminiApiKeyConfigured
+                  ? 'Configured on Server'
+                  : 'Missing GEMINI_API_KEY'}
               </p>
             </div>
             <div>

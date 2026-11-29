@@ -1,6 +1,5 @@
 export interface GeminiSecretConfig {
   apiKey: string;
-  transcriptionModel: string;
   intelligenceModel: string;
 }
 
@@ -18,8 +17,6 @@ export class GeminiApiError extends Error {
 
 export function getGeminiSecretConfig(): GeminiSecretConfig {
   const apiKey = Deno.env.get('GEMINI_API_KEY')?.trim() ?? '';
-  const transcriptionModel =
-    Deno.env.get('GEMINI_TRANSCRIPTION_MODEL')?.trim() || 'gemini-3.5-transcribe';
   const intelligenceModel =
     Deno.env.get('GEMINI_INTELLIGENCE_MODEL')?.trim() || 'gemini-4-hydrogen';
 
@@ -33,17 +30,12 @@ export function getGeminiSecretConfig(): GeminiSecretConfig {
 
   return {
     apiKey,
-    transcriptionModel,
     intelligenceModel,
   };
 }
 
 interface GeminiPart {
   text?: string;
-  inlineData?: {
-    mimeType: string;
-    data: string;
-  };
 }
 
 interface GenerateContentOptions {
@@ -118,7 +110,7 @@ export async function callGeminiGenerateContent(
 
     if (res.status === 404) {
       throw new GeminiApiError(
-        `Configured Gemini model "${options.model}" is unavailable or unsupported. Check GEMINI_TRANSCRIPTION_MODEL / GEMINI_INTELLIGENCE_MODEL secrets.`,
+        `Configured Gemini model "${options.model}" is unavailable or unsupported. Check GEMINI_INTELLIGENCE_MODEL in Supabase secrets.`,
         404,
         'UNSUPPORTED_MODEL'
       );

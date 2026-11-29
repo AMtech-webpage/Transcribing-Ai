@@ -126,7 +126,7 @@ create table if not exists public.transcripts (
   user_id uuid not null references auth.users(id) on delete cascade,
   title text not null,
   language text not null default 'en',
-  transcription_model text not null default 'gemini-3.5-transcribe',
+  transcription_model text not null default 'nova-3',
   intelligence_model text,
   raw_text text not null default '',
   corrected_text text,

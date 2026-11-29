@@ -8,7 +8,7 @@ import {
   Send,
   Sparkles,
 } from 'lucide-react';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   askLectureQuestionWithGemini,
   fetchUserWorkspaceData,
@@ -45,6 +45,8 @@ export function StudyAssistantPage({
   const [activeTab, setActiveTab] = useState<StudyTab>('summary');
   const [generating, setGenerating] = useState(false);
   const [asking, setAsking] = useState(false);
+  const generatingRef = useRef(false);
+  const askingRef = useRef(false);
 
   const [liveSummary, setLiveSummary] = useState<LectureSummaryResult | null>(null);
   const [liveStudyMaterial, setLiveStudyMaterial] = useState<StudyMaterialResult | null>(null);
@@ -96,7 +98,8 @@ export function StudyAssistantPage({
     : '';
 
   const handleGenerate = async () => {
-    if (!activeTranscript || !transcriptTextForAi) return;
+    if (!activeTranscript || !transcriptTextForAi || generatingRef.current) return;
+    generatingRef.current = true;
     setGenerating(true);
     setErrorMessage(null);
 
@@ -132,14 +135,16 @@ export function StudyAssistantPage({
         err instanceof Error ? err.message : 'Failed to generate study materials with Gemini.'
       );
     } finally {
+      generatingRef.current = false;
       setGenerating(false);
     }
   };
 
   const handleAsk = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!question.trim() || !activeTranscript || !transcriptTextForAi || asking) return;
+    if (!question.trim() || !activeTranscript || !transcriptTextForAi || askingRef.current) return;
 
+    askingRef.current = true;
     const userQuestion = question.trim();
     setQuestion('');
     setErrorMessage(null);
@@ -160,6 +165,7 @@ export function StudyAssistantPage({
         err instanceof Error ? err.message : 'Unable to answer question right now.'
       );
     } finally {
+      askingRef.current = false;
       setAsking(false);
     }
   };

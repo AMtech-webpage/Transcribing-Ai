@@ -11,7 +11,7 @@ import {
   Search,
   Sparkles,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   exportTranscriptAsDocx,
   exportTranscriptAsPdf,
@@ -49,6 +49,7 @@ export function TranscriptEditorPage({
 
   const [saving, setSaving] = useState(false);
   const [correcting, setCorrecting] = useState(false);
+  const correctingRef = useRef(false);
   const [copied, setCopied] = useState(false);
   const [uncertainSpans, setUncertainSpans] = useState<
     Array<{ original: string; suggested: string; reason: string }>
@@ -124,7 +125,8 @@ export function TranscriptEditorPage({
   };
 
   const handleRunCorrection = async () => {
-    if (!activeTranscript || !rawDraft.trim()) return;
+    if (!activeTranscript || !rawDraft.trim() || correctingRef.current) return;
+    correctingRef.current = true;
     setCorrecting(true);
     setErrorMessage(null);
     setStatusMessage(null);
@@ -157,12 +159,16 @@ export function TranscriptEditorPage({
         err instanceof Error ? err.message : 'Gemini proofreading failed. Please try again.'
       );
     } finally {
+      correctingRef.current = false;
       setCorrecting(false);
     }
   };
 
   const activeTextForExport =
     (viewMode === 'original' ? rawDraft : correctedDraft || rawDraft).trim();
+
+  const activeWordCount = activeTextForExport ? activeTextForExport.split(/\s+/).length : 0;
+  const estimatedReadMinutes = activeWordCount > 0 ? Math.max(1, Math.ceil(activeWordCount / 200)) : 0;
 
   const handleCopy = async () => {
     if (!activeTextForExport) return;
@@ -365,9 +371,19 @@ export function TranscriptEditorPage({
           ))}
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <span
+            aria-live="polite"
+            className="font-mono text-xs tabular-nums text-[#A1A1AA] whitespace-nowrap"
+          >
+            <strong className="font-semibold text-white">
+              {activeWordCount.toLocaleString()}
+            </strong>{' '}
+            {activeWordCount === 1 ? 'word' : 'words'}
+            {estimatedReadMinutes > 0 && ` · ~${estimatedReadMinutes} min read`}
+          </span>
           {searchTerm.trim() && (
-            <span className="font-mono text-xs tabular-nums text-[#A1A1AA]">
+            <span className="font-mono text-xs tabular-nums text-[#FF2D55] whitespace-nowrap">
               {countMatches(activeTextForExport)} matches
             </span>
           )}

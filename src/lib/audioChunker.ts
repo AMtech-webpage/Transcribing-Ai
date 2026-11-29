@@ -141,7 +141,7 @@ export function downsampleBufferTo16kHz(
   return output;
 }
 
-export async function prepareAudioSegmentsForGemini(
+export async function prepareAudioSegmentsForTranscription(
   audioBlob: Blob,
   durationSecondsHint = 0
 ): Promise<PreparedAudioSegment[]> {
@@ -156,7 +156,7 @@ export async function prepareAudioSegmentsForGemini(
     (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
 
   // Convert browser MediaRecorder containers (webm/ogg) or large files into clean 16kHz mono WAV
-  // so Gemini always receives valid RIFF/WAV PCM headers with proper duration and gain.
+  // segments when inline base64 fallback is needed.
   if (AudioCtx && (isBrowserContainer || audioBlob.size > DIRECT_UPLOAD_MAX_BYTES)) {
     const audioCtx = new AudioCtx();
     try {
